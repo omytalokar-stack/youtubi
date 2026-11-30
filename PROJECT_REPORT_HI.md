@@ -101,22 +101,22 @@ Manual aur scheduled publishing ek hi backend pipeline ka upyog karte hain:
 3. **Script aur metadata:** Gemini se JSON banwaya jata hai jisme hook, concise topic, title, 55–70 shabdon ka spoken script, loop ending, description, tags, paanch scenes aur paanch subtitle beats hote hain. Har scene ek chronological 11–14 shabdon ka sentence hota hai. Prompt mein usi channel ke aakhri 30 topics/titles/hooks ki strict do-not-repeat list di jati hai. Server weak opening, galat sentence/word counts, loop mismatch, duplicate ya near-duplicate recent topic, duplicate visual query aur subtitle/scene mismatch ko reject karta hai. Gemini ko correction ke liye adhiktam paanch retries milte hain; phir bhi invalid ho to job fail hoti hai.
 4. **Blueprint apply:** Channel ka title suffix, description footer aur core tags generated metadata mein jode/lock kiye jate hain.
 5. **Voiceover:** Gemini TTS script ko selected language ke liye voice mein banata hai. Audio ko FFmpeg se MP3 mein convert kiya jata hai.
-6. **Visual scenes:** Har scene mein apne spoken sentence se aligned visual search query hoti hai, jisme channel ka configured visual prefix bhi shamil hota hai. Pexels/Pixabay API keys hon to backend portrait still images leta hai aur current Short aur usi channel ke aakhri 30 logs mein saved media IDs/URLs ko skip karta hai. Har image 1 MiB aur poora job 5 MiB tak seemit hai. Image na mile ya request fail ho to scene ka apna procedural visual use hota hai; rate-limit ke baad pehle se mili image available ho to use alternate pan/zoom ke saath reuse kiya jata hai.
-7. **Captions aur render:** Hook 0–2 second tak top par rehta hai; paanch scenes ke subtitles dynamic timed word groups hote hain. Aakhri sentence opening se loop karne ke liye likha jata hai. Devanagari font, outline/shadow aur dark caption box use hote hain; narration ke neeche halki synthesized ambient sound mix hoti hai.
+6. **Storyboard aur Canvas animation:** Gemini ko script aur 30-second timeline par har spoken word ke exact beat timestamps diye jate hain. Storyboard Director paanch chronological acts, attention hook, visual action, camera motion aur three-color palette deta hai. Doosra Gemini stage har act ke spoken words ke mutabik custom Canvas 2D code banata hai. Code 350 ms/frame timeout wale restricted `node:vm` context mein chalta hai; generation/validation/runtime failure par keyword-driven offline vector illustration use hoti hai.
+7. **Captions aur render:** `@napi-rs/canvas` se 540×960 vertical frames 8 FPS par bante hain. Hook 0–2 second tak upar rehta hai; neeche har word beat par current word gold highlight hota hai. `#071019` backdrop aur dark crossfades use hote hain. Ek final FFmpeg command JPEG sequence, 30-second duration ke liye tempo-fitted Gemini narration aur optional BGM (volume 0.12, limiter 0.95) ko mux karta hai; BGM na ho to clean voiceover hi rehta hai.
 8. **YouTube upload:** Video channel ke saved privacy status ke saath upload hota hai. Title/description/tags metadata bheje jate hain.
-9. **Record aur cleanup:** Video ID, topic, title, script, hook, tags, publish time aur use hue stock media IDs `VideoLog` mein save hote hain; stats refresh ki koshish hoti hai. Scene images, intermediate clips, audio aur final MP4 render/upload cleanup ke `finally` blocks mein delete hote hain.
+9. **Record aur cleanup:** Video ID, topic, title, script, hook, tags aur publish time `VideoLog` mein save hote hain; stats refresh ki koshish hoti hai. Vector frames, intermediate audio aur final MP4 render/upload cleanup ke `finally` blocks mein delete hote hain.
 
 ### Render ki technical details
 
-- 5 scenes × 6 seconds, lagbhag 30 seconds final duration
-- 720 × 1280 portrait, 24 FPS, H.264 (`libx264`), AAC, `yuv420p`
-- Har scene alag FFmpeg process mein single-thread encode hota hai; segments concat demuxer se `-c copy` hote hain, uske baad narration/subtitles mux hote hain
-- Single-threaded sequential FFmpeg processing, `ultrafast` preset, CRF 26 aur 720p frame size memory ko bounded rakhte hain; still images par alternating gentle Ken Burns pan/zoom lagta hai
-- Caption groups chhote timed word-groups hote hain; hook pehle 2 seconds top par, subtitles scene ke beech mein aate hain
-- Stock image download par 1 MiB per-image aur 5 MiB per-job size limits aur approved HTTPS media hosts check hote hain
+- 5 chronological acts, lagbhag 30 seconds; 540 × 960 portrait, 8 FPS
+- Canvas code ka har frame `node:vm` ke 350 ms execution timeout aur Canvas-only facade ke andar render hota hai
+- JPEG sequence, tempo-fitted voiceover aur optional BGM ek final FFmpeg invocation mein mux hote hain
+- Single-threaded FFmpeg, `ultrafast` preset, CRF 25, H.264 (`libx264`), AAC aur `yuv420p`
+- Hook pehle 2 seconds top banner par; word captions neeche hain aur active word gold mein highlight hota hai
+- BGM volume 0.12 aur limiter 0.95 se mix hota hai; BGM absent ho to voiceover akela use hota hai
 - Render failure ko khaali/fake video se replace nahi kiya jata; publishing ruk kar error status set hota hai
 
-**Important:** Gemini yahan script/scene descriptions aur voice banata hai. Source code ke mutabik Gemini se actual scene-image/video generation nahi hota. Visual layer ya to configured Pexels/Pixabay portrait clips hai ya FFmpeg ke procedural abstract scenes.
+**Important:** Gemini script, storyboard directions, Canvas animation code aur voice generate karta hai. Gemini se raster scene image/video generate nahi hota; custom 2D vector frames backend par Canvas se draw hote hain. Gemini animation unavailable/invalid ho to local keyword-based vector scenes use hote hain.
 
 ## 6. Analytics se “Brain” kaise seekhta hai
 
@@ -175,7 +175,7 @@ API ka MongoDB connection unavailable ho to `/health` 503 deta hai aur business 
 - **`YouTubeCredential`:** channel ID/title, thumbnail, encrypted refresh token + IV/auth tag, granted scopes.
 - **`ChannelProfile`:** niche/language/tone/visual prefix, metadata rules, privacy, IST schedule aur synced channel totals.
 - **`BrainMemory`:** self-correction switch, winning tactics, mistake rules, next strategy aur performance scorecard.
-- **`VideoLog`:** uploaded/recent video topic, generated hook/script/tags, analytics metrics aur per-video used stock media IDs.
+- **`VideoLog`:** uploaded/recent video topic, generated hook/script/tags, analytics metrics aur optional per-video visual media IDs.
 - **`OmesAuditLog`:** OMES metadata title/tag-count/visibility before-after audit.
 - **`AutomationLock`:** global render-worker owner aur lock expiry.
 

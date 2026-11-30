@@ -3,7 +3,7 @@ import ChannelProfile from '../models/ChannelProfile.js';
 import AutomationLock from '../models/AutomationLock.js';
 import VideoLog from '../models/VideoLog.js';
 import { generateShort } from './geminiService.js';
-import { generateSceneAssets } from './visualService.js';
+import { createStoryboardSceneAssets } from './visualService.js';
 import { generateVoiceover } from './ttsService.js';
 import { createJobDirectory, renderShort } from './renderService.js';
 import { getChannelStats, optimizeAndPublishLatestVideo, uploadShort } from './youtubeService.js';
@@ -348,7 +348,7 @@ async function publishChannel(channelId, profile, {
     updatePipelineStatus(channelId, stage, { lastVideoTitle: generated.title });
     stage = 'rendering';
     updatePipelineStatus(channelId, stage, { lastVideoTitle: generated.title });
-    const sceneAssets = generateSceneAssets(generated.scenePrompts, generated.visualQueries);
+    const sceneAssets = createStoryboardSceneAssets(generated.storyboard, generated.animationCodes);
     const recentVideoMedia = await VideoLog.find({ channelId })
       .sort({ publishedAt: -1 }).limit(30).select('visualMediaIds').lean();
     const excludedMediaIds = new Set(recentVideoMedia.flatMap((video) => video.visualMediaIds || []));

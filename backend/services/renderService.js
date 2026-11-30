@@ -3,18 +3,24 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import vm from 'node:vm';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { fileURLToPath } from 'node:url';
-import { resolveStockSceneAssets } from './visualService.js';
+import { buildFallbackVectorCode, resolveStockSceneAssets, validateCanvasAnimationCode } from './visualService.js';
 
 const execFileAsync = promisify(execFile);
 const SCENE_COUNT = 5;
 const SCENE_DURATION = 6;
-export const OUTPUT_WIDTH = 720;
-export const OUTPUT_HEIGHT = 1280;
-export const FPS = 24;
+export const OUTPUT_WIDTH = 540;
+export const OUTPUT_HEIGHT = 960;
+export const FPS = 8;
 export const FFMPEG_TIMEOUT_MS = 480000;
 const FRAME_COUNT = Math.round(SCENE_DURATION * FPS);
 const OUTPUT_DURATION = SCENE_COUNT * SCENE_DURATION;
+const CROSSFADE_SECONDS = 0.35;
+const CANVAS_FRAME_TIMEOUT_MS = 350;
+const CANVAS_BACKGROUND = '#071019';
+const CANVAS_FRAME_PATTERN = 'vector-story-%06d.jpg';
 const SERVICE_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_CAPTION_FONT = path.resolve(SERVICE_DIRECTORY, '../assets/fonts/NotoSansDevanagari.ttf');
 const SYSTEM_CAPTION_FONTS = [
@@ -90,6 +96,296 @@ export function buildCaptionEvents(beats, hook, duration = OUTPUT_DURATION) {
     });
   });
   return events;
+}
+
+export function buildWordBeatEvents(beats, duration = OUTPUT_DURATION) {
+  if (!Array.isArray(beats) || beats.length !== SCENE_COUNT) {
+    throw new TypeError(`Exactly ${SCENE_COUNT} subtitle beats are required.`);
+  }
+  if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Caption duration must be positive.');
+  const words = beats.flatMap((beat) => String(beat).trim().split(/\s+/).filter(Boolean));
+  if (!words.length) throw new TypeError('Subtitle beats must contain spoken words.');
+  const beatDuration = duration / words.length;
+  return words.map((word, index) => ({
+    word,
+    start: Number((index * beatDuration).toFixed(3)),
+    end: Number(((index + 1) * beatDuration).toFixed(3))
+  }));
+}
+
+function drawHookBanner(ctx, hook) {
+  const text = String(hook || '').replace(/\s+/g, ' ').trim();
+  if (!text) return;
+  const words = text.split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(candidate).width > OUTPUT_WIDTH - 72) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  const visibleLines = lines.slice(0, 2);
+  const boxHeight = visibleLines.length === 2 ? 126 : 86;
+  ctx.save();
+  ctx.fillStyle = 'rgba(2, 7, 13, 0.84)';
+  ctx.strokeStyle = '#FFC857';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(24, 58, OUTPUT_WIDTH - 48, boxHeight, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#F6F7F9';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  visibleLines.forEach((textLine, index) => {
+    ctx.fillText(textLine, OUTPUT_WIDTH / 2, 58 + boxHeight / 2 + (index - (visibleLines.length - 1) / 2) * 38);
+  });
+  ctx.restore();
+}
+
+function drawWordBeatCaption(ctx, wordEvents, time) {
+  const index = wordEvents.findIndex((event) => time >= event.start && time < event.end);
+  if (index < 0) return;
+  const visibleWords = wordEvents.slice(Math.max(0, index - 1), Math.min(wordEvents.length, index + 2));
+  ctx.save();
+  ctx.font = '700 43px "Noto Sans Devanagari"';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const widths = visibleWords.map((event) => ctx.measureText(event.word).width);
+  const gap = 14;
+  const totalWidth = widths.reduce((total, width) => total + width, 0) + gap * (visibleWords.length - 1);
+  let x = Math.max(24, (OUTPUT_WIDTH - totalWidth) / 2);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(1, 5, 9, 0.95)';
+  visibleWords.forEach((event, offset) => {
+    const wordIndex = Math.max(0, index - 1) + offset;
+    ctx.fillStyle = wordIndex === index ? '#FFC857' : '#F6F7F9';
+    ctx.strokeText(event.word, x, OUTPUT_HEIGHT - 112);
+    ctx.fillText(event.word, x, OUTPUT_HEIGHT - 112);
+    x += widths[offset] + gap;
+  });
+  ctx.restore();
+}
+
+function frameTimeForAct(asset, index, time) {
+  const start = Number.isFinite(asset.act?.startTime) ? asset.act.startTime : index * SCENE_DURATION;
+  const end = Number.isFinite(asset.act?.endTime) ? asset.act.endTime : (index + 1) * SCENE_DURATION;
+  return {
+    start,
+    end,
+    progress: Math.max(0, Math.min(1, (time - start) / Math.max(0.001, end - start)))
+  };
+}
+
+export async function renderStoryboardFrames({
+  sceneAssets, hook, subtitleBeats, jobDir, signal, duration = OUTPUT_DURATION
+}) {
+  if (!Array.isArray(sceneAssets) || sceneAssets.length !== SCENE_COUNT ||
+      sceneAssets.some((asset) => asset?.type !== 'canvas')) {
+    throw new TypeError(`Exactly ${SCENE_COUNT} Canvas storyboard scenes are required.`);
+  }
+  if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Storyboard duration must be positive.');
+  const fontPath = resolveCaptionFontPath();
+  GlobalFonts.registerFromPath(fontPath, 'Noto Sans Devanagari');
+  const frames = Math.ceil(duration * FPS);
+  const wordEvents = buildWordBeatEvents(subtitleBeats, duration);
+  const mainCanvas = createCanvas(OUTPUT_WIDTH, OUTPUT_HEIGHT);
+  const mainContext = mainCanvas.getContext('2d');
+  const sceneCanvases = sceneAssets.map(() => createCanvas(OUTPUT_WIDTH, OUTPUT_HEIGHT));
+  const sandboxContexts = sceneCanvases.map((sceneCanvas) =>
+    vm.createContext({ w: OUTPUT_WIDTH, h: OUTPUT_HEIGHT, t: 0, progress: 0 }, {
+      codeGeneration: { strings: false, wasm: false },
+      microtaskMode: 'afterEvaluate'
+    })
+  );
+  const makeContextFacade = vm.runInContext(`(bridge) => {
+    'use strict';
+    const context = {};
+    for (const name of ['beginPath', 'closePath', 'moveTo', 'lineTo', 'bezierCurveTo',
+      'quadraticCurveTo', 'arc', 'ellipse', 'rect', 'fillRect', 'strokeRect', 'fill',
+      'stroke', 'save', 'restore', 'translate', 'rotate', 'scale', 'clearRect']) {
+      context[name] = (...args) => bridge[name](...args);
+    }
+    for (const name of ['fillStyle', 'strokeStyle', 'lineWidth', 'globalAlpha',
+      'shadowColor', 'shadowBlur', 'globalCompositeOperation', 'lineCap', 'lineJoin', 'miterLimit']) {
+      Object.defineProperty(context, name, {
+        get: () => bridge[name],
+        set: (value) => { bridge[name] = value; }
+      });
+    }
+    return context;
+  }`, sandboxContexts[0], { timeout: CANVAS_FRAME_TIMEOUT_MS });
+  const facades = sceneCanvases.map((sceneCanvas, index) =>
+    makeContextFacade(sceneCanvas.getContext('2d'))
+  );
+  sandboxContexts.forEach((sandbox, index) => { sandbox.ctx = facades[index]; });
+  const scripts = sceneAssets.map((asset, index) => {
+    const code = validateCanvasAnimationCode(asset.animationCode)
+      ? asset.animationCode
+      : buildFallbackVectorCode(asset.act, index);
+    try {
+      return new vm.Script(`'use strict';\n${code}`, { filename: `story-act-${index}.js` });
+    } catch (error) {
+      console.warn(`Canvas animation for act ${index + 1} could not be compiled; using offline vectors: ${error.message}`);
+      return new vm.Script(`'use strict';\n${buildFallbackVectorCode(asset.act, index)}`, {
+        filename: `story-act-${index}-fallback.js`
+      });
+    }
+  });
+  const fallbackUsed = new Set();
+  for (let frame = 0; frame < frames; frame += 1) {
+    if (signal?.aborted) throw signal.reason || new Error('Canvas rendering was aborted.');
+    const time = frame / FPS;
+    let actIndex = sceneAssets.findIndex((asset, index) => time < frameTimeForAct(asset, index, time).end);
+    if (actIndex < 0) actIndex = sceneAssets.length - 1;
+    const asset = sceneAssets[actIndex];
+    const { start, end, progress } = frameTimeForAct(asset, actIndex, time);
+    const sceneCanvas = sceneCanvases[actIndex];
+    const sceneContext = sceneCanvas.getContext('2d');
+    sceneContext.reset();
+    sceneContext.fillStyle = CANVAS_BACKGROUND;
+    sceneContext.fillRect(0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT);
+    sandboxContexts[actIndex].t = time - start;
+    sandboxContexts[actIndex].progress = progress;
+    try {
+      scripts[actIndex].runInContext(sandboxContexts[actIndex], { timeout: CANVAS_FRAME_TIMEOUT_MS });
+    } catch (error) {
+      if (!fallbackUsed.has(actIndex)) {
+        console.warn(`Canvas animation for act ${actIndex + 1} failed at runtime; switching to offline vectors: ${error.message}`);
+        fallbackUsed.add(actIndex);
+        scripts[actIndex] = new vm.Script(`'use strict';\n${buildFallbackVectorCode(asset.act, actIndex)}`, {
+          filename: `story-act-${actIndex}-fallback.js`
+        });
+      }
+      sceneContext.reset();
+      sceneContext.fillStyle = CANVAS_BACKGROUND;
+      sceneContext.fillRect(0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT);
+      scripts[actIndex].runInContext(sandboxContexts[actIndex], { timeout: CANVAS_FRAME_TIMEOUT_MS });
+    }
+    mainContext.reset();
+    mainContext.fillStyle = CANVAS_BACKGROUND;
+    mainContext.fillRect(0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT);
+    const fadeIn = Math.max(0, Math.min(1, (time - start) / CROSSFADE_SECONDS));
+    const fadeOut = Math.max(0, Math.min(1, (end - time) / CROSSFADE_SECONDS));
+    mainContext.globalAlpha = Math.min(fadeIn, fadeOut);
+    mainContext.drawImage(sceneCanvas, 0, 0);
+    mainContext.globalAlpha = 1;
+    if (time < 2) {
+      mainContext.font = '700 34px "Noto Sans Devanagari"';
+      drawHookBanner(mainContext, hook);
+    }
+    drawWordBeatCaption(mainContext, wordEvents, time);
+    const frameName = `vector-story-${String(frame).padStart(6, '0')}.jpg`;
+    await fs.promises.writeFile(path.join(jobDir, frameName), mainCanvas.toBuffer('image/jpeg', { quality: 82 }));
+  }
+  return { frameCount: frames, framePattern: path.join(jobDir, CANVAS_FRAME_PATTERN), duration };
+}
+
+export function buildAtempoFilter(audioDuration, targetDuration = OUTPUT_DURATION) {
+  if (!Number.isFinite(audioDuration) || audioDuration <= 0 ||
+      !Number.isFinite(targetDuration) || targetDuration <= 0) {
+    throw new RangeError('Audio and target durations must be positive.');
+  }
+  let factor = audioDuration / targetDuration;
+  const filters = [];
+  while (factor > 2) {
+    filters.push('atempo=2');
+    factor /= 2;
+  }
+  while (factor < 0.5) {
+    filters.push('atempo=0.5');
+    factor /= 0.5;
+  }
+  if (Math.abs(factor - 1) > 0.001 || !filters.length) filters.push(`atempo=${factor.toFixed(5)}`);
+  return filters.join(',');
+}
+
+export function buildStoryboardMuxArgs({
+  framePattern, audioPath, audioDuration, hasBgm, bgmPath, outputPath, duration = OUTPUT_DURATION
+}) {
+  if (!framePattern || !audioPath || !outputPath) {
+    throw new TypeError('Storyboard frames, voiceover audio, and output paths are required.');
+  }
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-y', '-filter_threads', '1',
+    '-filter_complex_threads', '1', '-threads', '1',
+    '-framerate', String(FPS), '-start_number', '0', '-i', framePattern,
+    '-threads', '1', '-i', audioPath
+  ];
+  if (hasBgm) args.push('-stream_loop', '-1', '-threads', '1', '-i', bgmPath);
+  const tempo = buildAtempoFilter(audioDuration, duration);
+  const audioFilter = hasBgm
+    ? `[1:a]${tempo},volume=1[voice];[2:a]volume=0.12[bgm];[voice][bgm]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`
+    : `[1:a]${tempo},alimiter=limit=0.95[a]`;
+  args.push(
+    '-filter_complex', audioFilter,
+    '-map', '0:v:0', '-map', '[a]', '-shortest', '-t', String(duration),
+    '-vf', `scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:in_range=full:out_range=tv,format=yuv420p`,
+    '-s', `${OUTPUT_WIDTH}x${OUTPUT_HEIGHT}`, '-r', String(FPS),
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '25',
+    '-pix_fmt', 'yuv420p', '-threads', '1',
+    '-c:a', 'aac', '-b:a', '128k', outputPath
+  );
+  return args;
+}
+
+async function probeAudioDuration(audioPath, signal) {
+  const ffprobePath = process.env.FFPROBE_PATH ||
+    (process.env.FFMPEG_PATH
+      ? path.join(path.dirname(process.env.FFMPEG_PATH), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
+      : 'ffprobe');
+  const { stdout } = await execFileAsync(ffprobePath, [
+    '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioPath
+  ], { timeout: 30_000, maxBuffer: 1024 * 1024, signal });
+  const duration = Number(stdout.trim());
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('FFprobe returned an invalid voiceover duration.');
+  return duration;
+}
+
+async function renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, jobDir, signal }) {
+  if (typeof audioPath !== 'string' || !fs.existsSync(audioPath)) {
+    throw new TypeError('A generated voiceover audio file is required for Canvas rendering.');
+  }
+  const outputPath = path.join(jobDir, 'short_output.mp4');
+  const frames = Array.from({ length: Math.ceil(OUTPUT_DURATION * FPS) }, (_, index) =>
+    path.join(jobDir, `vector-story-${String(index).padStart(6, '0')}.jpg`)
+  );
+  let rendered = false;
+  try {
+    const audioDuration = await probeAudioDuration(audioPath, signal);
+    const frameResult = await renderStoryboardFrames({
+      sceneAssets, hook, subtitleBeats, jobDir, signal, duration: OUTPUT_DURATION
+    });
+    const bgmPath = process.env.OPTIONAL_BGM_PATH;
+    const hasBgm = Boolean(bgmPath && fs.existsSync(bgmPath));
+    const args = buildStoryboardMuxArgs({
+      framePattern: frameResult.framePattern,
+      audioPath,
+      audioDuration,
+      hasBgm,
+      bgmPath,
+      outputPath,
+      duration: OUTPUT_DURATION
+    });
+    await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', args, {
+      timeout: FFMPEG_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+      signal
+    });
+    rendered = true;
+    return { outputPath, visualMediaIds: [] };
+  } finally {
+    await Promise.all([
+      ...frames.map((filePath) => fs.promises.rm(filePath, { force: true })),
+      ...(isWithinJobDirectory(jobDir, audioPath) ? [fs.promises.rm(audioPath, { force: true })] : []),
+      ...(!rendered ? [fs.promises.rm(outputPath, { force: true })] : [])
+    ]);
+  }
 }
 
 function escapeFilterPath(value) {
@@ -306,6 +602,9 @@ export async function renderShort({
 }) {
   if (!Array.isArray(sceneAssets) || sceneAssets.length !== SCENE_COUNT) {
     throw new TypeError(`Exactly ${SCENE_COUNT} generated scenes are required.`);
+  }
+  if (sceneAssets.every((asset) => asset?.type === 'canvas')) {
+    return renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, jobDir, signal });
   }
   const outputPath = path.join(jobDir, 'final_short.mp4');
   const segmentPaths = sceneAssets.map((_, index) => path.join(jobDir, `segment_${index}.mp4`));

@@ -10,15 +10,16 @@ function getConfiguredKeys() {
 }
 
 let nextIndex = 0;
-const backoffStatuses = new Set([404, 429, 503]);
+const backoffStatuses = new Set([401, 403, 404, 429, 503]);
 const retryBackoffMs = 1500;
 const keyCooldownUntil = new Map();
 const keyCooldownMs = 60 * 1000;
+export const GEMINI_HTTP_TIMEOUT_MS = 25_000;
 
 export const GEMINI_TEXT_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash'
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite'
 ];
 
 function statusCode(error) {
@@ -67,7 +68,13 @@ export function resetGeminiKeyStateForTests() {
 }
 
 export function createGeminiClient(apiKey) {
-  return new GoogleGenAI({ apiKey, httpOptions: { retryOptions: { attempts: 1 } } });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      timeout: GEMINI_HTTP_TIMEOUT_MS,
+      retryOptions: { attempts: 1 }
+    }
+  });
 }
 
 export async function withGeminiKey(operation, attempts) {
@@ -104,7 +111,9 @@ export async function withGeminiModels(models, operation) {
       return await withGeminiKey((apiKey) => operation(apiKey, models[index]));
     } catch (error) {
       lastError = error;
-      if (!backoffStatuses.has(statusCode(error)) || index + 1 === models.length) throw error;
+      const status = statusCode(error);
+      if ((status !== undefined && !backoffStatuses.has(status) && status < 500) ||
+          index + 1 === models.length) throw error;
       await delay(retryBackoffMs);
     }
   }

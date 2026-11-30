@@ -3,6 +3,7 @@ import BrainMemory from '../models/BrainMemory.js';
 import VideoLog from '../models/VideoLog.js';
 import { learnChannelPerformance } from './analyticsOptimizer.js';
 import { createGeminiClient, GEMINI_TEXT_MODELS, withGeminiModels } from './geminiApiKeys.js';
+import { buildFallbackVectorCode, validateCanvasAnimationCode } from './visualService.js';
 
 function parseJson(text) {
   const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -18,6 +19,7 @@ function normalizedWords(text) {
 }
 
 const SCENE_COUNT = 5;
+export const STORYBOARD_DURATION_SECONDS = 30;
 const MAX_DRAFT_CORRECTIONS = 5;
 const TOPIC_STOP_WORDS = new Set([
   'about', 'after', 'again', 'also', 'been', 'before', 'being', 'could', 'from', 'have',
@@ -232,6 +234,166 @@ export function normalizeVisualQueries(result, profile = {}) {
   });
 }
 
+export function buildWordBeatTimestamps(script, duration = STORYBOARD_DURATION_SECONDS) {
+  if (typeof script !== 'string' || !script.trim()) throw new TypeError('A non-empty script is required.');
+  if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Storyboard duration must be positive.');
+  const words = script.trim().split(/\s+/);
+  const beatDuration = duration / words.length;
+  return words.map((word, index) => ({
+    word,
+    index,
+    start: Number((index * beatDuration).toFixed(3)),
+    end: Number(((index + 1) * beatDuration).toFixed(3))
+  }));
+}
+
+function fallbackStoryboard(subtitleBeats, duration) {
+  const words = subtitleBeats.flatMap((beat) => beat.trim().split(/\s+/));
+  const wordBeats = buildWordBeatTimestamps(words.join(' '), duration);
+  let wordIndex = 0;
+  return subtitleBeats.map((spokenWords, index) => {
+    const wordCount = spokenWords.trim().split(/\s+/).length;
+    const firstWord = wordBeats[wordIndex];
+    const lastWord = wordBeats[wordIndex + wordCount - 1];
+    wordIndex += wordCount;
+    return {
+      actIndex: index,
+      spokenWords,
+      startTime: firstWord.start,
+      endTime: lastWord.end,
+      attentionHook: spokenWords.trim().split(/\s+/).slice(0, 5).join(' '),
+      visualAction: spokenWords,
+      cameraMotion: ['slow push-in', 'gentle pan', 'subtle orbit', 'slow tracking move', 'steady pull-back'][index],
+      palette: ['#071019', ['#42D9FF', '#FFC857', '#F6F7F9'][index % 3], '#F6F7F9']
+    };
+  });
+}
+
+function buildActIntervals(subtitleBeats, duration) {
+  const wordCounts = subtitleBeats.map((beat) => beat.trim().split(/\s+/).length);
+  const totalWords = wordCounts.reduce((total, count) => total + count, 0);
+  let wordIndex = 0;
+  return wordCounts.map((wordCount) => {
+    const start = Number((wordIndex * duration / totalWords).toFixed(3));
+    wordIndex += wordCount;
+    return {
+      startTime: start,
+      endTime: Number((wordIndex === totalWords ? duration : wordIndex * duration / totalWords).toFixed(3))
+    };
+  });
+}
+
+function validateStoryboardResponse(result, subtitleBeats, duration) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.acts) || result.acts.length !== SCENE_COUNT) {
+    throw new TypeError(`Storyboard must contain exactly ${SCENE_COUNT} chronological acts.`);
+  }
+  const normalized = [];
+  const intervals = buildActIntervals(subtitleBeats, duration);
+  for (let index = 0; index < SCENE_COUNT; index += 1) {
+    const act = result.acts[index];
+    if (!act || typeof act !== 'object' ||
+        typeof act.attentionHook !== 'string' || !act.attentionHook.trim() ||
+        typeof act.visualAction !== 'string' || !act.visualAction.trim() ||
+        typeof act.cameraMotion !== 'string' || !act.cameraMotion.trim() ||
+        !Array.isArray(act.palette) || act.palette.length !== 3 ||
+        act.palette.some((color) => typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color))) {
+      throw new TypeError(`Storyboard act ${index + 1} is missing its hook, action, camera motion, or three-color palette.`);
+    }
+    if (typeof act.spokenWords !== 'string' ||
+        normalizedWords(act.spokenWords).join(' ') !== normalizedWords(subtitleBeats[index]).join(' ')) {
+      throw new TypeError(`Storyboard act ${index + 1} must align exactly with its spoken words.`);
+    }
+    const startTime = Number(act.startTime);
+    const endTime = Number(act.endTime);
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) ||
+        Math.abs(startTime - intervals[index].startTime) > 0.01 ||
+        Math.abs(endTime - intervals[index].endTime) > 0.01) {
+      throw new TypeError(`Storyboard act ${index + 1} timestamps must match its exact word-beat interval.`);
+    }
+    normalized.push({
+      actIndex: index,
+      spokenWords: subtitleBeats[index],
+      startTime: intervals[index].startTime,
+      endTime: intervals[index].endTime,
+      attentionHook: act.attentionHook.trim(),
+      visualAction: act.visualAction.trim(),
+      cameraMotion: act.cameraMotion.trim(),
+      palette: [...act.palette]
+    });
+  }
+  return normalized;
+}
+
+export async function generateStoryboard(script, subtitleBeats, {
+  profile = {}, duration = STORYBOARD_DURATION_SECONDS, generateText
+} = {}) {
+  const beats = normalizeSubtitleBeats(script, subtitleBeats);
+  const wordBeats = buildWordBeatTimestamps(script, duration);
+  const actIntervals = buildActIntervals(beats, duration);
+  const prompt = `Act as a chronological storyboard director for one vertical 9:16 YouTube Short.
+Return only JSON: {"acts":[{"spokenWords":"exact source words","startTime":0,"endTime":6,"attentionHook":"...","visualAction":"...","cameraMotion":"...","palette":["#071019","#RRGGBB","#RRGGBB"]}]}.
+Create exactly five acts, one per spoken sentence, in source order. Copy spokenWords exactly. Use each sentence's exact timestamp interval below; do not alter timing. Give each act a concrete, clearly visible illustration tailored to its spoken words, a distinct camera motion, and a high-contrast three-color palette. The first act should establish a strong attention hook. Keep every visual legible on a dark ${'#071019'} background. No text, labels, counters, or typography in illustrations. Channel: ${profile.channelTitle || ''}; niche: ${profile.niche || ''}; language: ${profile.language || ''}; visual direction: ${profile.toneAndStyle || ''}.
+Script: ${script}
+Spoken acts: ${JSON.stringify(beats)}
+Exact word-beat timestamps: ${JSON.stringify(wordBeats)}
+Act intervals: ${JSON.stringify(beats.map((spokenWords, index) => ({
+    spokenWords, ...actIntervals[index]
+  })))}.`;
+  try {
+    const responseText = generateText
+      ? await generateText(prompt)
+      : await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
+        const ai = createGeminiClient(apiKey);
+        const response = await ai.models.generateContent({
+          model, contents: prompt,
+          config: { responseMimeType: 'application/json', temperature: 0.65 }
+        });
+        return response.text || '';
+      });
+    const response = parseJson(responseText);
+    return validateStoryboardResponse(response, beats, duration);
+  } catch (error) {
+    console.warn(`Storyboard Director failed; using a script-aligned offline storyboard: ${error.message}`);
+    return fallbackStoryboard(beats, duration);
+  }
+}
+
+function validateAnimationResponse(result, storyboard) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.animations) ||
+      result.animations.length !== storyboard.length) {
+    throw new TypeError(`Canvas animator must return exactly ${storyboard.length} acts.`);
+  }
+  return result.animations.map((animation, index) => {
+    if (animation?.actIndex !== index || !validateCanvasAnimationCode(animation.code)) {
+      throw new TypeError(`Canvas animation for act ${index + 1} is invalid or unsafe.`);
+    }
+    return animation.code;
+  });
+}
+
+export async function generateCanvasAnimations(storyboard, { profile = {}, generateText } = {}) {
+  const prompt = `Write five original JavaScript function bodies for a 2D Canvas story animation, one per storyboard act.
+Return only JSON shaped {"animations":[{"actIndex":0,"code":"..."}]} with exactly five entries ordered 0-4.
+Each code string is the body of (ctx, w, h, t, progress), where ctx is a CanvasRenderingContext2D, w/h are canvas dimensions, t is seconds, and progress is 0..1. Draw distinctive, large (380-520px on a 540x960 canvas), high-contrast vector characters/props that visibly tell that act's spoken words. Use smooth motion based on t/progress, save/restore context, and choose colors from that act's palette. Canvas background is already #071019; never paint an opaque full-canvas overlay or any text, captions, labels, or percentage counters. Never use fillRect(0, 0, w, h). Use only Canvas 2D path/shape drawing and Math. No imports, globals, timers, loops without fixed bounds, or external access. Channel context: ${profile.channelTitle || ''}; niche: ${profile.niche || ''}; language: ${profile.language || ''}.
+Storyboard: ${JSON.stringify(storyboard)}`;
+  try {
+    const responseText = generateText
+      ? await generateText(prompt)
+      : await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
+        const ai = createGeminiClient(apiKey);
+        const response = await ai.models.generateContent({
+          model, contents: prompt,
+          config: { responseMimeType: 'application/json', temperature: 0.8 }
+        });
+        return response.text || '';
+      });
+    return validateAnimationResponse(parseJson(responseText), storyboard);
+  } catch (error) {
+    console.warn(`Gemini Canvas animation generation failed; using offline vector illustrations: ${error.message}`);
+    return storyboard.map((act, index) => buildFallbackVectorCode(act, index));
+  }
+}
+
 export async function generateScriptDraft(prompt, generateText, validateDraft = (result) => {
   const words = typeof result.script === 'string' ? scriptWordCount(result.script) : 0;
   return words >= 55 && words <= 70 ? null : `the script has ${words} words instead of 55-70`;
@@ -322,6 +484,8 @@ Do not invent channel analytics or claim unsupported facts.`;
   result.scenePrompts = normalizeScenePrompts(result, profile);
   result.visualQueries = normalizeVisualQueries(result, profile);
   result.subtitleBeats = normalizeSubtitleBeats(result.script, result.subtitleBeats);
+  result.storyboard = await generateStoryboard(result.script, result.subtitleBeats, { profile });
+  result.animationCodes = await generateCanvasAnimations(result.storyboard, { profile });
   const suffix = String(blueprint.titleSuffix || '').trim();
   const title = String(result.title).trim();
   result.title = suffix && title.endsWith(suffix) ? title : `${title}${suffix ? ` ${suffix}` : ''}`;

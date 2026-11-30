@@ -5,7 +5,19 @@ process.env.GEMINI_API_KEY = 'test-key-one';
 process.env.GEMINI_API_KEY_2 = 'test-key-two';
 process.env.GEMINI_API_KEYS = '';
 
-const { withGeminiKey, withGeminiModels, resetGeminiKeyStateForTests } = await import('./geminiApiKeys.js');
+const {
+  GEMINI_HTTP_TIMEOUT_MS, GEMINI_TEXT_MODELS,
+  withGeminiKey, withGeminiModels, resetGeminiKeyStateForTests
+} = await import('./geminiApiKeys.js');
+
+test('configures the requested model cascade and 25-second Gemini HTTP timeout', () => {
+  assert.deepEqual(GEMINI_TEXT_MODELS, [
+    'gemini-3.8-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite'
+  ]);
+  assert.equal(GEMINI_HTTP_TIMEOUT_MS, 25_000);
+});
 
 test('withGeminiKey rotates keys and retries 404, 429, and 503 responses', async () => {
   resetGeminiKeyStateForTests();

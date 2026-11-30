@@ -2,13 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildRecentTopicPrompt,
+  buildWordBeatTimestamps,
   findSimilarRecentTopic,
+  generateCanvasAnimations,
+  generateStoryboard,
   generateScriptDraft,
   normalizeScenePrompts,
   normalizeSubtitleBeats,
   normalizeVisualQueries,
+  STORYBOARD_DURATION_SECONDS,
   validateCreativeDraft
 } from './geminiService.js';
+import { validateCanvasAnimationCode } from './visualService.js';
 
 const draft = (script) => JSON.stringify({ script });
 const scenes = [
@@ -193,4 +198,68 @@ test('adds the channel visual search prefix to every scene query', () => {
   const queries = normalizeVisualQueries(validDraft(), { visualKeywordsPrefix: 'cinematic India' });
   assert.equal(queries.length, 5);
   assert.ok(queries.every((query) => query.startsWith('cinematic India, ')));
+});
+
+test('builds ordered exact word timestamps across the 30-second narration', () => {
+  const words = buildWordBeatTimestamps('One two three four', STORYBOARD_DURATION_SECONDS);
+  assert.deepEqual(words.map(({ word }) => word), ['One', 'two', 'three', 'four']);
+  assert.equal(words[0].start, 0);
+  assert.equal(words[0].end, words[1].start);
+  assert.equal(words.at(-1).end, STORYBOARD_DURATION_SECONDS);
+});
+
+test('directs five storyboard acts using exact spoken-word timing and palette fields', async () => {
+  const subtitleBeats = scenes;
+  const wordBeats = buildWordBeatTimestamps(subtitleBeats.join(' '));
+  const acts = subtitleBeats.map((spokenWords, index) => {
+    const startWord = subtitleBeats.slice(0, index).join(' ').trim().split(/\s+/).filter(Boolean).length;
+    const wordCount = spokenWords.split(/\s+/).length;
+    return {
+      spokenWords,
+      startTime: wordBeats[startWord].start,
+      endTime: wordBeats[startWord + wordCount - 1].end,
+      attentionHook: `Hook ${index + 1}`,
+      visualAction: `Draw ${spokenWords}`,
+      cameraMotion: 'Slow push in',
+      palette: ['#071019', '#42D9FF', '#FFC857']
+    };
+  });
+  let prompt = '';
+  const storyboard = await generateStoryboard(subtitleBeats.join(' '), subtitleBeats, {
+    profile: { channelTitle: 'Test channel', niche: 'Stories', language: 'Hindi' },
+    generateText: async (value) => {
+      prompt = value;
+      return JSON.stringify({ acts });
+    }
+  });
+  assert.equal(storyboard.length, 5);
+  assert.equal(storyboard[0].startTime, 0);
+  assert.equal(storyboard.at(-1).endTime, 30);
+  assert.match(prompt, /Exact word-beat timestamps/);
+  assert.ok(storyboard.every((act, index) => act.spokenWords === subtitleBeats[index]));
+});
+
+test('keeps script-aligned storyboards usable when the director request fails', async () => {
+  const storyboard = await generateStoryboard(scenes.join(' '), scenes, {
+    generateText: async () => { throw new Error('director timeout'); }
+  });
+  assert.equal(storyboard.length, 5);
+  assert.ok(storyboard.every((act) =>
+    act.attentionHook && act.visualAction && act.cameraMotion && act.palette.length === 3
+  ));
+  assert.equal(storyboard.at(-1).endTime, 30);
+});
+
+test('falls back to keyword-driven vector code when Gemini animation code generation fails', async () => {
+  const storyboard = scenes.map((spokenWords, actIndex) => ({
+    actIndex, spokenWords, attentionHook: 'A clear hook', visualAction: 'A neural network connects',
+    cameraMotion: 'slow push in', startTime: actIndex * 6, endTime: (actIndex + 1) * 6,
+    palette: ['#071019', '#42D9FF', '#FFC857']
+  }));
+  const animations = await generateCanvasAnimations(storyboard, {
+    generateText: async () => { throw new Error('animation timeout'); }
+  });
+  assert.equal(animations.length, 5);
+  assert.ok(animations.every(validateCanvasAnimationCode));
+  assert.ok(animations.every((code) => /arc|ellipse|lineTo/.test(code)));
 });

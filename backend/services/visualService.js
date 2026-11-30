@@ -8,6 +8,8 @@ export const PROCEDURAL_SCENE_COUNT = 5;
 const STOCK_API_TIMEOUT_MS = 10000;
 const MAX_SCENE_IMAGE_BYTES = 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = PROCEDURAL_SCENE_COUNT * MAX_SCENE_IMAGE_BYTES;
+const ANIMATION_CODE_LIMIT = 20_000;
+const UNSAFE_ANIMATION_CODE = /\b(?:constructor|__proto__|prototype|globalThis|process|require|import|export|eval|Function|fetch|XMLHttpRequest|document|window|WebAssembly|Date|setTimeout|setInterval|queueMicrotask|Reflect|Proxy|console)\b|=>\s*\{|<\/?script/i;
 const CALM_QUERIES = [
   'misty forest dawn',
   'gentle rain window',
@@ -19,6 +21,69 @@ const PROMPT_STOP_WORDS = new Set([
   'action', 'animation', 'camera', 'character', 'cinematic', 'lighting', 'motion',
   'scene', 'style', 'subject', 'visual', 'with', 'from', 'into', 'over', 'under'
 ]);
+
+export function validateCanvasAnimationCode(code) {
+  if (typeof code !== 'string' || !code.trim() || code.length > ANIMATION_CODE_LIMIT ||
+      UNSAFE_ANIMATION_CODE.test(code) ||
+      /\b(?:while|do)\s*(?:\(|\{)/i.test(code) ||
+      /\b(?:fillText|strokeText)\s*\(/i.test(code)) return false;
+  const compact = code.replace(/\s+/g, '').toLowerCase();
+  return !/\bctx\.(?:fillrect|rect)\(0,0,w,h\)/.test(compact);
+}
+
+function animationColors(act, index) {
+  const palette = Array.isArray(act?.palette) ? act.palette : [];
+  return [
+    /^#[\da-f]{6}$/i.test(palette[0] || '') ? palette[0] : '#071019',
+    /^#[\da-f]{6}$/i.test(palette[1] || '') ? palette[1] : ['#42D9FF', '#FFC857', '#F6F7F9'][index % 3],
+    /^#[\da-f]{6}$/i.test(palette[2] || '') ? palette[2] : '#F6F7F9'
+  ];
+}
+
+export function buildFallbackVectorCode(act = {}, index = 0) {
+  const [background, accent, light] = animationColors(act, index);
+  const words = `${act.spokenWords || ''} ${act.visualAction || ''}`.toLocaleLowerCase();
+  const neural = /\b(neural|network|brain|mind|thought|memory|दिमाग|मस्तिष्क|सोच)\b/u.test(words);
+  const balance = /\b(balance|scale|weigh|choice|decision|संतुलन|तुलना|चुनाव)\b/u.test(words);
+  const spotlight = /\b(spotlight|mask|hidden|secret|reveal|shadow|छिपा|रहस्य|मुखौटा)\b/u.test(words);
+  const chess = /\b(chess|step|ladder|strategy|move|board|सीढ़ी|रणनीति|शतरंज)\b/u.test(words);
+  if (neural) return `
+ctx.save();ctx.translate(w/2,h*0.47);ctx.rotate(Math.sin(t*0.55)*0.035);
+ctx.shadowColor='${accent}';ctx.shadowBlur=22;ctx.lineWidth=8;ctx.strokeStyle='${accent}';
+ctx.beginPath();ctx.moveTo(-145,-105);ctx.lineTo(-38,-40);ctx.lineTo(105,-122);ctx.moveTo(-38,-40);ctx.lineTo(128,25);ctx.lineTo(10,125);ctx.moveTo(-145,-105);ctx.lineTo(-105,90);ctx.lineTo(10,125);ctx.stroke();
+ctx.fillStyle='${background}';ctx.strokeStyle='${light}';ctx.lineWidth=7;
+ctx.beginPath();ctx.arc(-145,-105,34,0,Math.PI*2);ctx.arc(-38,-40,42,0,Math.PI*2);ctx.arc(105,-122,37,0,Math.PI*2);ctx.arc(128,25,32,0,Math.PI*2);ctx.arc(10,125,39,0,Math.PI*2);ctx.arc(-105,90,31,0,Math.PI*2);ctx.fill();ctx.stroke();
+ctx.restore();`;
+  if (balance) return `
+ctx.save();ctx.translate(w/2,h*0.48);ctx.rotate(Math.sin(t*0.8)*0.045);
+ctx.lineWidth=12;ctx.strokeStyle='${light}';ctx.fillStyle='${accent}';ctx.shadowColor='${accent}';ctx.shadowBlur=20;
+ctx.beginPath();ctx.moveTo(0,-170);ctx.lineTo(0,145);ctx.moveTo(-170,-105);ctx.lineTo(170,-105);ctx.moveTo(-135,-100);ctx.lineTo(-165,30);ctx.moveTo(135,-100);ctx.lineTo(165,30);ctx.stroke();
+ctx.beginPath();ctx.moveTo(-220,35);ctx.quadraticCurveTo(-165,105,-110,35);ctx.closePath();ctx.moveTo(110,35);ctx.quadraticCurveTo(165,105,220,35);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.beginPath();ctx.moveTo(-67,160);ctx.lineTo(67,160);ctx.lineTo(0,35);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();`;
+  if (spotlight) return `
+ctx.save();ctx.translate(w/2,h*0.48);ctx.rotate(Math.sin(t*0.45)*0.025);
+ctx.fillStyle='${accent}';ctx.globalAlpha=0.18;ctx.beginPath();ctx.moveTo(-30,-165);ctx.lineTo(195,155);ctx.lineTo(-195,155);ctx.closePath();ctx.fill();ctx.globalAlpha=1;
+ctx.shadowColor='${accent}';ctx.shadowBlur=28;ctx.fillStyle='${background}';ctx.strokeStyle='${light}';ctx.lineWidth=9;
+ctx.beginPath();ctx.ellipse(0,-10,115,145,0,0,Math.PI*2);ctx.fill();ctx.stroke();
+ctx.beginPath();ctx.ellipse(-48,-24,24,17,0,0,Math.PI*2);ctx.ellipse(48,-24,24,17,0,0,Math.PI*2);ctx.fillStyle='${accent}';ctx.fill();
+ctx.beginPath();ctx.arc(0,-177,45,0,Math.PI*2);ctx.fillStyle='${light}';ctx.fill();ctx.restore();`;
+  if (chess) return `
+ctx.save();ctx.translate(w/2,h*0.49);ctx.shadowColor='${accent}';ctx.shadowBlur=20;
+ctx.fillStyle='${background}';ctx.strokeStyle='${light}';ctx.lineWidth=9;
+ctx.beginPath();ctx.moveTo(-205,165);ctx.lineTo(-205,105);ctx.lineTo(-105,105);ctx.lineTo(-105,40);ctx.lineTo(-5,40);ctx.lineTo(-5,-25);ctx.lineTo(95,-25);ctx.lineTo(95,-90);ctx.lineTo(205,-90);ctx.lineTo(205,165);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.fillStyle='${accent}';ctx.beginPath();ctx.arc(116,-155,35,0,Math.PI*2);ctx.fill();ctx.fillRect(88,-122,56,30);ctx.fillRect(75,-92,82,19);
+ctx.beginPath();ctx.moveTo(-195,183);ctx.lineTo(198,183);ctx.stroke();ctx.restore();`;
+  return `
+ctx.save();ctx.translate(w/2,h*0.48);ctx.shadowColor='${accent}';ctx.shadowBlur=24;ctx.lineWidth=9;
+ctx.fillStyle='${background}';ctx.strokeStyle='${accent}';
+ctx.beginPath();ctx.ellipse(-95,-70,66,88,-0.16,0,Math.PI*2);ctx.fill();ctx.stroke();
+ctx.beginPath();ctx.ellipse(95,-70,66,88,0.16,0,Math.PI*2);ctx.fill();ctx.stroke();
+ctx.fillStyle='${accent}';ctx.beginPath();ctx.ellipse(-61,-76,9,13,0,0,Math.PI*2);ctx.ellipse(61,-76,9,13,0,0,Math.PI*2);ctx.fill();
+ctx.fillStyle='${background}';ctx.strokeStyle='${light}';ctx.lineWidth=10;
+ctx.beginPath();ctx.moveTo(-188,177);ctx.quadraticCurveTo(-160,35,-94,32);ctx.quadraticCurveTo(-32,35,-10,177);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.beginPath();ctx.moveTo(188,177);ctx.quadraticCurveTo(160,35,94,32);ctx.quadraticCurveTo(32,35,10,177);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.restore();`;
+}
 
 export function generateSceneAssets(scenePrompts, visualQueries = []) {
   if (!Array.isArray(scenePrompts) || scenePrompts.length !== PROCEDURAL_SCENE_COUNT) {
@@ -43,8 +108,36 @@ export function generateSceneAssets(scenePrompts, visualQueries = []) {
     type: 'procedural',
     prompt: prompt.trim(),
     visualQuery: visualQueries[index]?.trim() || '',
+    act: { spokenWords: prompt.trim(), visualAction: prompt.trim() },
+    animationCode: buildFallbackVectorCode({ spokenWords: prompt }, index),
     index
   }));
+}
+
+export function createStoryboardSceneAssets(storyboard, animationCodes = []) {
+  if (!Array.isArray(storyboard) || storyboard.length !== PROCEDURAL_SCENE_COUNT) {
+    throw new TypeError(`Exactly ${PROCEDURAL_SCENE_COUNT} storyboard acts are required.`);
+  }
+  if (!Array.isArray(animationCodes) ||
+      (animationCodes.length > 0 && animationCodes.length !== storyboard.length)) {
+    throw new TypeError(`Canvas animation code must contain exactly ${storyboard.length} entries.`);
+  }
+  return storyboard.map((act, index) => {
+    if (!act || typeof act.spokenWords !== 'string' || !act.spokenWords.trim()) {
+      throw new TypeError(`Storyboard act ${index + 1} needs its spoken words.`);
+    }
+    const generatedCode = animationCodes[index];
+    return {
+      type: 'canvas',
+      prompt: `${act.visualAction || act.spokenWords}; camera: ${act.cameraMotion || 'steady'}`,
+      visualQuery: '',
+      act,
+      animationCode: validateCanvasAnimationCode(generatedCode)
+        ? generatedCode
+        : buildFallbackVectorCode(act, index),
+      index
+    };
+  });
 }
 
 function makeSearchQuery(asset, index) {
