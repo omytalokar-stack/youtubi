@@ -12,7 +12,7 @@ import {
   buildConcatManifest, buildVideoFilter, buildVideoFfmpegArgs, FFMPEG_TIMEOUT_MS,
   FPS, OUTPUT_HEIGHT, OUTPUT_WIDTH, renderShort, resolveCaptionFontPath
 } from './renderService.js';
-import { createStoryboardSceneAssets } from './visualService.js';
+import { createStoryboardSceneAssets, validateCanvasAnimationCode } from './visualService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -232,6 +232,39 @@ test('switches to offline vectors when an animation exceeds the 350ms frame sand
     assert.equal(result.frameCount, 1);
     assert.match(warnings.join('\n'), /switching to offline vectors/);
     assert.ok(fs.existsSync(path.join(jobDir, 'vector-story-000000.jpg')));
+  } finally {
+    console.warn = originalWarn;
+    await fs.promises.rm(jobDir, { recursive: true, force: true });
+  }
+});
+
+test('runs Canvas animation bodies with a fresh lexical scope on every frame', async () => {
+  const jobDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dimag_canvas_scope_test_'));
+  const spokenWords = Array.from({ length: 5 }, (_, index) => `spoken beat ${index + 1}`);
+  const sceneAssets = createStoryboardSceneAssets(spokenWords.map((words, index) => ({
+    actIndex: index, spokenWords: words, visualAction: words, cameraMotion: 'steady',
+    startTime: index * 0.2, endTime: (index + 1) * 0.2,
+    palette: ['#071019', '#42D9FF', '#FFC857']
+  })));
+  sceneAssets[0].animationCode = [
+    'const p = progress;',
+    'ctx.beginPath();',
+    'ctx.arc(w / 2, h / 2, 60 + p * 10, 0, Math.PI * 2);',
+    "ctx.strokeStyle = '#42D9FF';",
+    'ctx.stroke();'
+  ].join('\n');
+  assert.equal(validateCanvasAnimationCode(sceneAssets[0].animationCode), true);
+
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(' '));
+  try {
+    const result = await renderStoryboardFrames({
+      sceneAssets, hook: '', subtitleBeats: spokenWords, jobDir, duration: 1
+    });
+    assert.equal(result.frameCount, 8);
+    assert.doesNotMatch(warnings.join('\n'), /switching to offline vectors/);
+    assert.ok(fs.existsSync(path.join(jobDir, 'vector-story-000007.jpg')));
   } finally {
     console.warn = originalWarn;
     await fs.promises.rm(jobDir, { recursive: true, force: true });

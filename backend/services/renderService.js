@@ -182,6 +182,10 @@ function frameTimeForAct(asset, index, time) {
   };
 }
 
+function compileCanvasAnimation(code, filename) {
+  return new vm.Script(`'use strict';\n(() => {\n${code}\n})();`, { filename });
+}
+
 export async function renderStoryboardFrames({
   sceneAssets, hook, subtitleBeats, jobDir, signal, duration = OUTPUT_DURATION
 }) {
@@ -229,12 +233,13 @@ export async function renderStoryboardFrames({
       ? asset.animationCode
       : buildFallbackVectorCode(asset.act, index);
     try {
-      return new vm.Script(`'use strict';\n${code}`, { filename: `story-act-${index}.js` });
+      return compileCanvasAnimation(code, `story-act-${index}.js`);
     } catch (error) {
       console.warn(`Canvas animation for act ${index + 1} could not be compiled; using offline vectors: ${error.message}`);
-      return new vm.Script(`'use strict';\n${buildFallbackVectorCode(asset.act, index)}`, {
-        filename: `story-act-${index}-fallback.js`
-      });
+      return compileCanvasAnimation(
+        buildFallbackVectorCode(asset.act, index),
+        `story-act-${index}-fallback.js`
+      );
     }
   });
   const fallbackUsed = new Set();
@@ -258,9 +263,10 @@ export async function renderStoryboardFrames({
       if (!fallbackUsed.has(actIndex)) {
         console.warn(`Canvas animation for act ${actIndex + 1} failed at runtime; switching to offline vectors: ${error.message}`);
         fallbackUsed.add(actIndex);
-        scripts[actIndex] = new vm.Script(`'use strict';\n${buildFallbackVectorCode(asset.act, actIndex)}`, {
-          filename: `story-act-${actIndex}-fallback.js`
-        });
+        scripts[actIndex] = compileCanvasAnimation(
+          buildFallbackVectorCode(asset.act, actIndex),
+          `story-act-${actIndex}-fallback.js`
+        );
       }
       sceneContext.reset();
       sceneContext.fillStyle = CANVAS_BACKGROUND;
