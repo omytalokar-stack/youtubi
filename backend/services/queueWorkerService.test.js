@@ -47,7 +47,7 @@ test('locks audio duration before requesting storyboard or animation', async () 
     'Chess steps show a strategy.',
     'Two facing silhouettes listen carefully.'
   ];
-  const generated = { script: subtitleBeats.join(' '), subtitleBeats };
+  const generated = { title: 'A new story title', script: subtitleBeats.join(' '), subtitleBeats };
   const profile = { language: 'Hindi', channelTitle: 'Test' };
   const events = [];
   const result = await prepareAudioFirstRender({
@@ -58,6 +58,7 @@ test('locks audio duration before requesting storyboard or animation', async () 
     voiceoverGenerator: async (script, language) => {
       events.push('tts');
       assert.equal(script, generated.script);
+      assert.notEqual(script, `${generated.title} ${generated.script}`);
       assert.equal(language, 'Hindi');
       return { audioPath: 'voiceover.mp3', durationSeconds: 12.75 };
     },

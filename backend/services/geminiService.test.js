@@ -28,7 +28,7 @@ const scenes = [
 const validDraft = (overrides = {}) => {
   const subtitleBeats = overrides.subtitleBeats || scenes;
   return {
-    hook: 'What vanished before the mug cooled?',
+    hook: 'Mug garden mystery',
     topic: 'A seed grows inside a coffee mug',
     title: 'The surprising coffee mug garden',
     script: subtitleBeats.join(' '),
@@ -87,6 +87,66 @@ test('regenerates a malformed Gemini response instead of failing before correcti
   assert.equal(calls, 2);
 });
 
+test('strips a title echoed at the start of the script and synchronizes its first beat', async () => {
+  const opening = 'Gardener waits as one tiny seed drops into an ordinary coffee mug beside the kitchen window.';
+  const subtitleBeats = [opening, ...scenes.slice(1)];
+  const duplicate = validDraft({
+    title: 'Gardener waits',
+    script: subtitleBeats.join(' '),
+    subtitleBeats,
+    loopEnding: subtitleBeats.at(-1),
+    scenes: subtitleBeats.map((sentence, index) => ({
+      sentence,
+      visualQuery: `distinct scene ${index + 1} ${sentence}`,
+      action: sentence,
+      motion: 'A clear subject moves through the frame.',
+      camera: 'A slow, steady tracking shot.',
+      lighting: 'Soft, natural morning light.'
+    }))
+  });
+  const result = await generateScriptDraft(
+    'Create a Short.',
+    async () => JSON.stringify(duplicate),
+    validateCreativeDraft
+  );
+
+  assert.match(result.script, /^As one tiny seed/);
+  assert.equal(result.subtitleBeats[0], 'As one tiny seed drops into an ordinary coffee mug beside the kitchen window.');
+  assert.equal(result.scenes[0].sentence, result.subtitleBeats[0]);
+  assert.equal(validateCreativeDraft(result), null);
+});
+
+test('regenerates a script whose entire opening sentence repeats the title', async () => {
+  const title = scenes[0];
+  const duplicate = validDraft({
+    title,
+    script: [title, ...scenes.slice(1)].join(' '),
+    subtitleBeats: [title, ...scenes.slice(1)],
+    loopEnding: scenes.at(-1),
+    scenes: [title, ...scenes.slice(1)].map((sentence, index) => ({
+      sentence,
+      visualQuery: `distinct scene ${index + 1} ${sentence}`,
+      action: sentence,
+      motion: 'A clear subject moves through the frame.',
+      camera: 'A slow, steady tracking shot.',
+      lighting: 'Soft, natural morning light.'
+    }))
+  });
+  const prompts = [];
+  let calls = 0;
+  const result = await generateScriptDraft('Create a Short.', async (prompt) => {
+    prompts.push(prompt);
+    return JSON.stringify(calls++ === 0 ? duplicate : validDraft());
+  }, validateCreativeDraft);
+
+  assert.equal(calls, 2);
+  assert.match(prompts[1], /title is metadata only: never speak or repeat it verbatim/i);
+  assert.doesNotMatch(
+    result.script,
+    new RegExp(`^${result.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i')
+  );
+});
+
 test('does not retry Gemini transport errors as malformed JSON', async () => {
   let calls = 0;
   await assert.rejects(
@@ -134,8 +194,10 @@ test('requires a retention-ready five-scene script with aligned unique visual qu
 
 test('rejects weak openings, broken loop endings, and repeated channel topics', () => {
   const weakOpening = validDraft();
-  weakOpening.hook = 'Hello guys, listen to this story.';
+  weakOpening.hook = 'Hello guys';
   assert.match(validateCreativeDraft(weakOpening), /forbidden weak introduction/);
+  const longHook = validDraft({ hook: 'A curiosity hook that is too long' });
+  assert.match(validateCreativeDraft(longHook), /2-4 words and at most 24 characters/);
   const brokenLoop = validDraft({ loopEnding: 'Tomorrow, we try another tiny garden.' });
   assert.match(validateCreativeDraft(brokenLoop), /loopEnding must exactly match/);
   const history = [{ title: 'A coffee mug garden', topic: 'A seed grows inside a coffee mug' }];
@@ -164,7 +226,7 @@ test('regenerates a topic that overlaps a recent upload before accepting a new i
     'That explains why the ancient map hides a vanished coastline beneath desert dunes.'
   ];
   const fresh = validDraft({
-    hook: 'Where did this vanished shoreline go?',
+    hook: 'Vanished coast mystery',
     topic: 'An erased coastline emerges beneath desert dunes',
     title: 'The coastline hidden beneath desert sand',
     script: freshSentences.join(' '),

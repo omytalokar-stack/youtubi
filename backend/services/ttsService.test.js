@@ -35,6 +35,19 @@ test('retries missing TTS audio with backoff and sanitized narration', async () 
   assert.equal(result.mimeType, 'audio/L16;rate=16000');
 });
 
+test('sends only the supplied script text to TTS, without title metadata', async () => {
+  const title = 'The secret mug garden';
+  const script = 'A seed cracks open beneath warm soil in an ordinary coffee mug.';
+  let ttsInput = '';
+  await generateTtsAudio(script, 'Hindi', async (text) => {
+    ttsInput = text;
+    return audioResponse();
+  });
+
+  assert.equal(ttsInput, script);
+  assert.notEqual(ttsInput, `${title} ${script}`);
+});
+
 test('caps empty-audio retries at three attempts with exponential backoff', async () => {
   const prompts = [];
   const backoffs = [];

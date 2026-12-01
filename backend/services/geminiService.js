@@ -35,6 +35,60 @@ function splitSentences(text) {
   return String(text || '').match(/[^.!?।]+[.!?।]?/gu)?.map((sentence) => sentence.trim()).filter(Boolean) || [];
 }
 
+function titlePrefixEnd(text, title) {
+  const titleWords = normalizedWords(title);
+  const textWords = [...String(text || '').matchAll(/[\p{L}\p{N}]+/gu)];
+  if (!titleWords.length || textWords.length < titleWords.length) return null;
+  const matches = textWords.slice(0, titleWords.length);
+  if (matches.some((match, index) => match[0].toLocaleLowerCase() !== titleWords[index])) return null;
+  const lastMatch = matches.at(-1);
+  return lastMatch.index + lastMatch[0].length;
+}
+
+function stripTitlePrefix(text, title) {
+  const end = titlePrefixEnd(text, title);
+  if (end === null) return null;
+  const remaining = String(text).slice(end).replace(/^[\p{P}\p{S}\s]+/u, '').trim();
+  if (!normalizedWords(remaining).length) return '';
+  const firstCharacter = Array.from(remaining)[0];
+  return firstCharacter.toLocaleUpperCase() + remaining.slice(firstCharacter.length);
+}
+
+function hasTitleEchoAtOpening(title, script) {
+  const titleWords = normalizedWords(title);
+  const openingWords = [...String(splitSentences(script)[0] || '').matchAll(/[\p{L}\p{N}]+/gu)];
+  return titleWords.length > 0 && openingWords.some((_, index) =>
+    titleWords.every((word, offset) =>
+      openingWords[index + offset]?.[0].toLocaleLowerCase() === word
+    )
+  );
+}
+
+function removeTitleEchoFromDraft(result) {
+  if (!result || typeof result !== 'object' || typeof result.script !== 'string') return result;
+  const sentences = splitSentences(result.script);
+  if (!sentences.length || titlePrefixEnd(sentences[0], result.title) === null) return result;
+
+  const opening = stripTitlePrefix(sentences[0], result.title);
+  if (opening) sentences[0] = opening;
+  else sentences.shift();
+  result.script = sentences.join(' ');
+
+  if (Array.isArray(result.subtitleBeats) &&
+      titlePrefixEnd(result.subtitleBeats[0], result.title) !== null) {
+    const beat = stripTitlePrefix(result.subtitleBeats[0], result.title);
+    if (beat) result.subtitleBeats[0] = beat;
+    else result.subtitleBeats.shift();
+  }
+  if (Array.isArray(result.scenes) && result.scenes[0] &&
+      titlePrefixEnd(result.scenes[0].sentence, result.title) !== null) {
+    const sentence = stripTitlePrefix(result.scenes[0].sentence, result.title);
+    if (sentence) result.scenes[0].sentence = sentence;
+    else result.scenes.shift();
+  }
+  return result;
+}
+
 function topicTokens(text) {
   return normalizedWords(text).filter((word) => word.length > 2 && !TOPIC_STOP_WORDS.has(word));
 }
@@ -91,11 +145,16 @@ export function validateCreativeDraft(result, recentVideos = [], visualPrefix = 
   if (!String(result.hook || '').trim() || !String(result.title || '').trim() || !String(result.topic || '').trim()) {
     return 'hook, title, and a concise topic are required';
   }
-  if (scriptWordCount(result.hook) < 4 || scriptWordCount(result.hook) > 10) {
-    return 'the on-screen hook must contain 4-10 words';
+  const cleanHook = String(result.hook).trim().replace(/\s+/g, ' ');
+  if (scriptWordCount(cleanHook) < 2 || scriptWordCount(cleanHook) > 4 ||
+      Array.from(cleanHook).length > 24) {
+    return 'the visual hook must contain 2-4 words and at most 24 characters';
   }
   const sentences = splitSentences(result.script);
   if (sentences.length !== SCENE_COUNT) return `the script has ${sentences.length} sentences instead of ${SCENE_COUNT}`;
+  if (hasTitleEchoAtOpening(result.title, result.script)) {
+    return 'the opening spoken sentence repeats the title';
+  }
   if (sentences.some((sentence) => scriptWordCount(sentence) < 11 || scriptWordCount(sentence) > 14)) {
     return 'every spoken sentence must contain 11-14 words';
   }
@@ -465,6 +524,7 @@ export async function generateScriptDraft(prompt, generateText, validateDraft = 
 Correction required: The previous response was not valid JSON. Return a complete, valid JSON object only, with no Markdown fences or extra text.`;
       continue;
     }
+    result = removeTitleEchoFromDraft(result);
     const issue = validateDraft(result);
     if (!issue) return result;
     if (correction === MAX_DRAFT_CORRECTIONS) {
@@ -475,7 +535,7 @@ Correction required: The previous response was not valid JSON. Return a complete
       : [];
     correctionPrompt = `${prompt}
 
-Correction required: ${issue}. Rewrite the complete JSON to satisfy every requested script, hook, loop, topic-uniqueness, scene-query, and alignment constraint. Target 62 words and keep subtitleBeats and scenes aligned exactly to the rewritten script.
+Correction required: ${issue}. Rewrite the complete JSON to satisfy every requested script, hook, loop, topic-uniqueness, scene-query, and alignment constraint. The title is metadata only: never speak or repeat it verbatim in the script. Start the spoken opening directly with the story action. Target 62 words and keep subtitleBeats and scenes aligned exactly to the rewritten script.
 ${rejectedTitles.length ? `Do not reuse these rejected title or topic strings: ${JSON.stringify(rejectedTitles)}.` : ''}
 Previous JSON: ${JSON.stringify(result)}`;
   }
@@ -502,7 +562,7 @@ export async function generateShort(channelId, { onWriting } = {}) {
 Create one YouTube Short for channel ${profile.channelTitle}. Niche: ${profile.niche}. Language: ${profile.language}.
 Tone: ${profile.toneAndStyle}. Channel visual search prefix: ${profile.visualKeywordsPrefix || '(none)'}.
 Create a fresh, specific topic that is not a duplicate or near-duplicate in meaning of any item in this strict do-not-repeat list. ${buildRecentTopicPrompt(recentVideos)} If your first idea overlaps, choose a different topic before writing.
-Write a natural 55-70 word spoken script (target 62; count words separated by spaces) as exactly 5 complete chronological sentences, one per scene, with 11-14 words in every sentence. The total video is about 30 seconds, with each scene lasting about 6 seconds. The spoken opening and on-screen hook land in 0-2 seconds; body beats progress naturally and the loop-ending sentence belongs in the final scene. The first sentence must open in the middle of an action using a surprising contrast, a concrete number, or a strong curiosity gap. Make the separate on-screen hook a concise version of that opening. Do not begin the hook or script with "Doston aaj hum baat karenge", "Hello guys", or "Kya aap jaante hain" (including close variants).
+Write a natural 55-70 word spoken script (target 62; count words separated by spaces) as exactly 5 complete chronological sentences, one per scene, with 11-14 words in every sentence. The total video is about 30 seconds, with each scene lasting about 6 seconds. The spoken opening and on-screen hook land in 0-2 seconds; body beats progress naturally and the loop-ending sentence belongs in the final scene. The first sentence must open in the middle of an action using a surprising contrast, a concrete number, or a strong curiosity gap. The title is metadata only: never read it aloud, repeat it verbatim, or use it as the opening sentence. Start the spoken script directly with the story action. Make the separate on-screen hook a 2-4 word visual curiosity label, at most 24 characters, that complements rather than repeats the opening spoken caption. Do not begin the hook or script with "Doston aaj hum baat karenge", "Hello guys", or "Kya aap jaante hain" (including close variants).
 Keep the middle sentences crisp and specific, revealing a new detail or question with each beat. The final sentence is the seamless-loop ending: write it so its grammar and rhythm flow directly back into the opening sentence when the video restarts. Set loopEnding to that exact final sentence.
 Return exactly 5 chronological scenes. Every scenes[i].sentence must exactly match subtitleBeats[i]. Every scene must include a concise, topic-relevant visualQuery tailored to that sentence and the channel visual search prefix "${profile.visualKeywordsPrefix || ''}". All five visualQuery values must be different and describe the actual subject/action in that specific sentence; do not repeat or lightly rephrase a query. Also include action, motion, camera, and lighting strings for distinct 9:16 scene direction.
 subtitleBeats must contain exactly 5 spoken sentences, 11-14 words each, and together reproduce script exactly, in order, without adding or omitting words. The renderer will display each beat as dynamic 3-5 word captions.

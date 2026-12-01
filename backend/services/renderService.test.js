@@ -42,14 +42,27 @@ test('builds centered 3-5 word captions with a bundled Devanagari-capable font',
 test('keeps the opening hook visible for the first two seconds', () => {
   const [hook] = buildCaptionEvents(
     Array.from({ length: 5 }, () => 'one two three four five six seven'),
-    'Watch the unexpected turn'
+    'Watch this twist'
   );
   assert.deepEqual(hook, {
-    text: 'Watch the unexpected turn',
+    text: 'Watch this twist',
     start: 0,
     end: 2,
     position: 'top'
   });
+});
+
+test('hides invalid or opening-caption-duplicate hook banners', () => {
+  const beats = [
+    'Watch this twist changes everything before the gardener finds the seed.',
+    'The balance scale weighs each choice.',
+    'A spotlight reveals the hidden mask.',
+    'Chess steps show a strategy.',
+    'Two facing silhouettes listen carefully.'
+  ];
+  assert.equal(buildCaptionEvents(beats, 'Watch this twist').some((event) => event.position === 'top'), false);
+  assert.equal(buildCaptionEvents(beats, 'A curiosity hook that is too long').some((event) => event.position === 'top'), false);
+  assert.equal(buildCaptionEvents(beats, 'Garden secret').some((event) => event.position === 'top'), true);
 });
 
 test('places the final spoken beat in the last three seconds', () => {

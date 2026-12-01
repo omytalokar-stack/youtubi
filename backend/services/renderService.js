@@ -75,6 +75,19 @@ export function groupCaptionWords(beat) {
   return groups;
 }
 
+function shouldShowHookBanner(hook, openingBeat) {
+  const text = String(hook || '').replace(/\s+/g, ' ').trim();
+  const hookWords = text.toLocaleLowerCase()
+    .replace(/[\p{P}\p{S}]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  if (hookWords.length < 2 || hookWords.length > 4 || Array.from(text).length > 24) return false;
+
+  const openingWords = String(openingBeat || '').toLocaleLowerCase()
+    .replace(/[\p{P}\p{S}]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  return !openingWords.some((_, index) =>
+    hookWords.every((word, offset) => openingWords[index + offset] === word)
+  );
+}
+
 export function buildCaptionEvents(beats, hook, duration = OUTPUT_DURATION) {
   if (!Array.isArray(beats) || beats.length !== SCENE_COUNT) {
     throw new TypeError(`Exactly ${SCENE_COUNT} subtitle beats are required.`);
@@ -82,7 +95,9 @@ export function buildCaptionEvents(beats, hook, duration = OUTPUT_DURATION) {
   if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Caption duration must be positive.');
   const events = [];
   const cleanHook = String(hook || '').replace(/\s+/g, ' ').trim();
-  if (cleanHook) events.push({ text: cleanHook, start: 0, end: Math.min(2, duration), position: 'top' });
+  if (shouldShowHookBanner(cleanHook, beats[0])) {
+    events.push({ text: cleanHook, start: 0, end: Math.min(2, duration), position: 'top' });
+  }
   const beatDuration = duration / beats.length;
   beats.forEach((beat, beatIndex) => {
     const captions = groupCaptionWords(beat);
@@ -285,7 +300,7 @@ export async function renderStoryboardFrames({
     mainContext.globalAlpha = Math.min(fadeIn, fadeOut);
     mainContext.drawImage(sceneCanvas, 0, 0);
     mainContext.globalAlpha = 1;
-    if (time < 2) {
+    if (time < 2 && shouldShowHookBanner(hook, subtitleBeats[0])) {
       mainContext.font = '700 34px "Noto Sans Devanagari"';
       drawHookBanner(mainContext, hook);
     }
