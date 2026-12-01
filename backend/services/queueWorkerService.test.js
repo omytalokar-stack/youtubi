@@ -10,7 +10,7 @@ import {
   getPipelineStatus, isScheduledChannelStillEligible, RENDER_LOCK_HEARTBEAT_MS,
   RENDER_LOCK_TTL_MS, recordPublishedDate, publishNow, prepareScheduledRun,
   runScheduledTrigger, subscribeToPipelineStatus, updatePipelineStatus,
-  SCHEDULE_RETRY_BASE_MS, uploadShortWithCleanup
+  SCHEDULE_RETRY_BASE_MS, uploadShortWithCleanup, prepareAudioFirstRender
 } from './queueWorkerService.js';
 
 test('removes the complete job directory as soon as upload resolves or fails', async (t) => {
@@ -37,6 +37,53 @@ test('removes the complete job directory as soon as upload resolves or fails', a
     /YouTube upload failed/
   );
   assert.equal(fs.existsSync(failedJob), false);
+});
+
+test('locks audio duration before requesting storyboard or animation', async () => {
+  const subtitleBeats = [
+    'A neural network joins scattered thoughts.',
+    'The balance scale weighs each choice.',
+    'A spotlight reveals the hidden mask.',
+    'Chess steps show a strategy.',
+    'Two facing silhouettes listen carefully.'
+  ];
+  const generated = { script: subtitleBeats.join(' '), subtitleBeats };
+  const profile = { language: 'Hindi', channelTitle: 'Test' };
+  const events = [];
+  const result = await prepareAudioFirstRender({
+    generated,
+    profile,
+    jobDir: 'unused',
+    signal: undefined,
+    voiceoverGenerator: async (script, language) => {
+      events.push('tts');
+      assert.equal(script, generated.script);
+      assert.equal(language, 'Hindi');
+      return { audioPath: 'voiceover.mp3', durationSeconds: 12.75 };
+    },
+    storyboardGenerator: async (_script, beats, options) => {
+      events.push('storyboard');
+      assert.deepEqual(beats, subtitleBeats);
+      assert.equal(options.durationSeconds, 12.75);
+      assert.equal(options.narrationSegments.length, 4);
+      assert.equal(options.narrationSegments.at(-1).endTime, 12.75);
+      return [{ actIndex: 0, spokenSegment: options.narrationSegments[0].spokenSegment }];
+    },
+    animationGenerator: async (storyboard) => {
+      events.push('animation');
+      assert.equal(storyboard.length, 1);
+      return ['animation-code'];
+    },
+    sceneAssetFactory: (storyboard, animations) => {
+      events.push('assets');
+      assert.equal(storyboard.length, 1);
+      assert.deepEqual(animations, ['animation-code']);
+      return ['scene-asset'];
+    }
+  });
+  assert.deepEqual(events, ['tts', 'storyboard', 'animation', 'assets']);
+  assert.equal(result.voice.durationSeconds, 12.75);
+  assert.deepEqual(result.sceneAssets, ['scene-asset']);
 });
 
 test('catches up scheduled channels any time after their IST publish time on the same day', () => {

@@ -5,7 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildFallbackVectorCode, createStoryboardSceneAssets, generateSceneAssets,
-  PROCEDURAL_SCENE_COUNT, resolveStockSceneAssets, validateCanvasAnimationCode
+  PROCEDURAL_SCENE_COUNT, STORYBOARD_ACT_COUNT, resolveStockSceneAssets,
+  validateCanvasAnimationCode
 } from './visualService.js';
 
 const makePrompts = () => Array.from(
@@ -29,31 +30,33 @@ test('rejects missing, empty, or duplicate scene inputs', () => {
   assert.throws(() => generateSceneAssets(makePrompts(), Array(5).fill('repeated visual query')), /distinct visual query/);
 });
 
-test('creates keyword-specific Canvas fallback scenes without opaque overlays or text', () => {
+test('creates four keyword-specific Canvas fallback acts without opaque overlays or text', () => {
   const spokenWords = [
     'A neural network joins scattered thoughts.',
     'The balance scale weighs each choice.',
     'A spotlight reveals the hidden mask.',
-    'Chess steps show a strategy.',
-    'Two facing silhouettes listen carefully.'
+    'Chess steps show a strategy.'
   ];
   const storyboard = spokenWords.map((words, index) => ({
-    actIndex: index, spokenWords: words, visualAction: words, cameraMotion: 'slow push in',
-    startTime: index * 6, endTime: (index + 1) * 6,
+    actIndex: index, spokenSegment: words, visualAction: words, cameraMotion: 'slow_push_in',
+    startTime: index * 4, endTime: (index + 1) * 4,
     palette: ['#071019', '#42D9FF', '#FFC857']
   }));
   const assets = createStoryboardSceneAssets(storyboard);
-  assert.equal(assets.length, 5);
+  assert.equal(assets.length, STORYBOARD_ACT_COUNT);
   assert.ok(assets.every((asset) => asset.type === 'canvas' && validateCanvasAnimationCode(asset.animationCode)));
   assert.match(assets[0].animationCode, /arc/);
   assert.match(assets[1].animationCode, /quadraticCurveTo/);
   assert.match(assets[2].animationCode, /ellipse/);
   assert.match(assets[3].animationCode, /fillRect/);
-  assert.match(assets[4].animationCode, /bezierCurveTo|quadraticCurveTo/);
   assert.ok(assets.every((asset) => !/fillText|strokeText|fillRect\s*\(\s*0\s*,\s*0\s*,\s*w\s*,\s*h/i.test(asset.animationCode)));
   assert.equal(validateCanvasAnimationCode("ctx.fillRect(0,0,w,h);"), false);
+  assert.equal(validateCanvasAnimationCode("ctx.fillRect(0,0,540,960);"), false);
   assert.equal(validateCanvasAnimationCode("ctx.beginPath();ctx.fillRect['constructor']('return process')();"), false);
   assert.ok(validateCanvasAnimationCode(buildFallbackVectorCode(storyboard[0], 0)));
+  assert.match(buildFallbackVectorCode({ spokenSegment: 'The crown of ego falls as pride collapses.' }), /quadraticCurveTo/);
+  assert.match(buildFallbackVectorCode({ spokenSegment: 'A lotus blooms beside a quiet temple.' }), /ellipse/);
+  assert.match(buildFallbackVectorCode({ spokenSegment: 'Two facing silhouettes listen carefully.' }), /quadraticCurveTo/);
 });
 
 test('does not contact stock providers unless an API key is configured', async () => {

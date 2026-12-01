@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import ChannelProfile from '../models/ChannelProfile.js';
 import AutomationLock from '../models/AutomationLock.js';
 import VideoLog from '../models/VideoLog.js';
-import { generateShort } from './geminiService.js';
+import {
+  buildNarrationSegments, generateCanvasAnimations, generateShort, generateStoryboard
+} from './geminiService.js';
 import { createStoryboardSceneAssets } from './visualService.js';
 import { generateVoiceover } from './ttsService.js';
 import { createJobDirectory, renderShort } from './renderService.js';
@@ -304,6 +306,27 @@ export async function uploadShortWithCleanup(upload, jobDir) {
   }
 }
 
+export async function prepareAudioFirstRender({
+  generated, profile, jobDir, signal,
+  voiceoverGenerator = generateVoiceover,
+  storyboardGenerator = generateStoryboard,
+  animationGenerator = generateCanvasAnimations,
+  sceneAssetFactory = createStoryboardSceneAssets
+}) {
+  const voice = await voiceoverGenerator(generated.script, profile.language, jobDir, signal);
+  const narrationSegments = buildNarrationSegments(
+    generated.script, generated.subtitleBeats, voice.durationSeconds
+  );
+  const storyboard = await storyboardGenerator(generated.script, generated.subtitleBeats, {
+    profile, durationSeconds: voice.durationSeconds, narrationSegments
+  });
+  const animationCodes = await animationGenerator(storyboard, { profile });
+  return {
+    voice, narrationSegments, storyboard, animationCodes,
+    sceneAssets: sceneAssetFactory(storyboard, animationCodes)
+  };
+}
+
 async function publishChannel(channelId, profile, {
   trackPublication = false, autoPublished = false, scheduledDateIst
 } = {}) {
@@ -346,17 +369,23 @@ async function publishChannel(channelId, profile, {
     });
     ensureLock();
     updatePipelineStatus(channelId, stage, { lastVideoTitle: generated.title });
-    stage = 'rendering';
+    stage = 'voiceover';
     updatePipelineStatus(channelId, stage, { lastVideoTitle: generated.title });
-    const sceneAssets = createStoryboardSceneAssets(generated.storyboard, generated.animationCodes);
+    const preparedRender = await prepareAudioFirstRender({
+      generated, profile, jobDir, signal: renderController.signal
+    });
+    ensureLock();
+    generated.storyboard = preparedRender.storyboard;
+    generated.animationCodes = preparedRender.animationCodes;
+    const { voice, sceneAssets } = preparedRender;
     const recentVideoMedia = await VideoLog.find({ channelId })
       .sort({ publishedAt: -1 }).limit(30).select('visualMediaIds').lean();
     const excludedMediaIds = new Set(recentVideoMedia.flatMap((video) => video.visualMediaIds || []));
     ensureLock();
-    const voice = await generateVoiceover(generated.script, profile.language, jobDir, renderController.signal);
-    ensureLock();
+    stage = 'rendering';
+    updatePipelineStatus(channelId, stage, { lastVideoTitle: generated.title });
     const render = await renderShort({
-      sceneAssets, audioPath: voice, hook: generated.hook,
+      sceneAssets, audioPath: voice.audioPath, durationSeconds: voice.durationSeconds, hook: generated.hook,
       subtitleBeats: generated.subtitleBeats, jobDir, signal: renderController.signal,
       excludedMediaIds
     });

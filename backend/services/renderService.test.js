@@ -10,9 +10,10 @@ import {
   buildStoryboardMuxArgs, buildWordBeatEvents, renderStoryboardFrames,
   buildSceneFfmpegArgs, buildImageFfmpegArgs, buildImageVideoFilter, buildConcatFfmpegArgs,
   buildConcatManifest, buildVideoFilter, buildVideoFfmpegArgs, FFMPEG_TIMEOUT_MS,
-  FPS, OUTPUT_HEIGHT, OUTPUT_WIDTH, renderShort, resolveCaptionFontPath
+  FPS, OUTPUT_HEIGHT, OUTPUT_WIDTH, probeAudioDuration, renderShort, resolveCaptionFontPath
 } from './renderService.js';
 import { createStoryboardSceneAssets, validateCanvasAnimationCode } from './visualService.js';
+import { buildNarrationSegments } from './geminiService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -81,7 +82,7 @@ test('requires exactly five scenes before rendering', async () => {
   const sceneAssets = Array.from({ length: 4 }, (_, index) => ({ type: 'image', path: `image-${index}.jpg` }));
   await assert.rejects(
     renderShort({ sceneAssets, audioPath: '', hook: '', subtitleBeats: [], jobDir: '' }),
-    /Exactly 5 generated scenes/
+    /Exactly 5 legacy scenes or 4 Canvas acts/
   );
 });
 
@@ -161,35 +162,39 @@ test('builds low-resource 540x960 8fps Canvas frames and single-pass mux argumen
   assert.match(finalArgs[finalArgs.indexOf('-filter_complex') + 1], /volume=0\.1/);
 });
 
-test('renders real Canvas/vector frames in a node:vm context and muxes them with FFmpeg', async () => {
+test('renders four audio-locked Canvas acts in node:vm and single-pass muxes them with FFmpeg', async () => {
   const jobDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dimag_canvas_ffmpeg_smoke_'));
   const audioPath = path.join(jobDir, 'voice.wav');
   const outputPath = path.join(jobDir, 'short_output.mp4');
-  const spokenWords = [
+  const subtitleBeats = [
     'A neural network joins scattered thoughts.',
     'The balance scale weighs each choice.',
     'A spotlight reveals the hidden mask.',
     'Chess steps show a strategy.',
     'Two facing silhouettes listen carefully.'
   ];
-  const sceneAssets = createStoryboardSceneAssets(spokenWords.map((words, index) => ({
-    actIndex: index, spokenWords: words, visualAction: words, cameraMotion: 'slow push in',
-    startTime: index * 0.2, endTime: (index + 1) * 0.2,
-    palette: ['#071019', '#42D9FF', '#FFC857']
-  })));
+  const script = subtitleBeats.join(' ');
   try {
     await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi',
       '-i', 'anullsrc=r=48000:cl=stereo', '-t', '1', '-c:a', 'pcm_s16le', audioPath
     ], { timeout: 30_000, maxBuffer: 1024 * 1024 });
+    const durationSeconds = await probeAudioDuration(audioPath);
+    const narrationSegments = buildNarrationSegments(script, subtitleBeats, durationSeconds);
+    assert.equal(narrationSegments.length, 4);
+    assert.equal(narrationSegments.at(-1).endTime, durationSeconds);
+    const sceneAssets = createStoryboardSceneAssets(narrationSegments.map((segment) => ({
+      ...segment, visualAction: segment.spokenSegment, cameraMotion: 'slow_push_in',
+      palette: ['#071019', '#42D9FF', '#FFC857']
+    })));
     const frames = await renderStoryboardFrames({
-      sceneAssets, hook: 'A real Canvas smoke test', subtitleBeats: spokenWords, jobDir, duration: 1
+      sceneAssets, hook: 'A real Canvas smoke test', subtitleBeats, jobDir, duration: durationSeconds
     });
     assert.equal(frames.frameCount, 8);
     assert.ok(fs.existsSync(path.join(jobDir, 'vector-story-000007.jpg')));
     const args = buildStoryboardMuxArgs({
       framePattern: frames.framePattern, audioPath, audioDuration: 1,
-      hasBgm: false, outputPath, duration: 1
+      hasBgm: false, outputPath, duration: durationSeconds
     });
     await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', args, {
       timeout: 60_000, maxBuffer: 8 * 1024 * 1024
@@ -215,9 +220,10 @@ test('renders real Canvas/vector frames in a node:vm context and muxes them with
 
 test('switches to offline vectors when an animation exceeds the 350ms frame sandbox limit', async () => {
   const jobDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dimag_canvas_timeout_test_'));
-  const spokenWords = Array.from({ length: 5 }, (_, index) => `spoken beat ${index + 1}`);
+  const spokenWords = Array.from({ length: 4 }, (_, index) => `spoken beat ${index + 1}`);
+  const subtitleBeats = Array.from({ length: 5 }, (_, index) => `subtitle beat ${index + 1}`);
   const sceneAssets = createStoryboardSceneAssets(spokenWords.map((words, index) => ({
-    actIndex: index, spokenWords: words, visualAction: words, cameraMotion: 'steady',
+    actIndex: index, spokenSegment: words, visualAction: words, cameraMotion: 'slow_push_in',
     startTime: index * 0.025, endTime: (index + 1) * 0.025,
     palette: ['#071019', '#42D9FF', '#FFC857']
   })));
@@ -227,7 +233,7 @@ test('switches to offline vectors when an animation exceeds the 350ms frame sand
   console.warn = (...values) => warnings.push(values.join(' '));
   try {
     const result = await renderStoryboardFrames({
-      sceneAssets, hook: '', subtitleBeats: spokenWords, jobDir, duration: 0.125
+      sceneAssets, hook: '', subtitleBeats, jobDir, duration: 0.125
     });
     assert.equal(result.frameCount, 1);
     assert.match(warnings.join('\n'), /switching to offline vectors/);
@@ -240,9 +246,10 @@ test('switches to offline vectors when an animation exceeds the 350ms frame sand
 
 test('runs Canvas animation bodies with a fresh lexical scope on every frame', async () => {
   const jobDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dimag_canvas_scope_test_'));
-  const spokenWords = Array.from({ length: 5 }, (_, index) => `spoken beat ${index + 1}`);
+  const spokenWords = Array.from({ length: 4 }, (_, index) => `spoken beat ${index + 1}`);
+  const subtitleBeats = Array.from({ length: 5 }, (_, index) => `subtitle beat ${index + 1}`);
   const sceneAssets = createStoryboardSceneAssets(spokenWords.map((words, index) => ({
-    actIndex: index, spokenWords: words, visualAction: words, cameraMotion: 'steady',
+    actIndex: index, spokenSegment: words, visualAction: words, cameraMotion: 'slow_push_in',
     startTime: index * 0.2, endTime: (index + 1) * 0.2,
     palette: ['#071019', '#42D9FF', '#FFC857']
   })));
@@ -260,7 +267,7 @@ test('runs Canvas animation bodies with a fresh lexical scope on every frame', a
   console.warn = (...values) => warnings.push(values.join(' '));
   try {
     const result = await renderStoryboardFrames({
-      sceneAssets, hook: '', subtitleBeats: spokenWords, jobDir, duration: 1
+      sceneAssets, hook: '', subtitleBeats, jobDir, duration: 1
     });
     assert.equal(result.frameCount, 8);
     assert.doesNotMatch(warnings.join('\n'), /switching to offline vectors/);
@@ -271,7 +278,7 @@ test('runs Canvas animation bodies with a fresh lexical scope on every frame', a
   }
 });
 
-test('removes partial scene, subtitle, and audio files when a render fails', async () => {
+test('removes render intermediates but retains audio until upload cleanup', async () => {
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dimag_render_test_'));
   const audioPath = path.join(jobDir, 'voiceover.mp3');
   fs.writeFileSync(audioPath, 'audio');
@@ -291,7 +298,7 @@ test('removes partial scene, subtitle, and audio files when a render fails', asy
     }), /Scene 0 is not a valid procedural scene/);
     for (const file of ['segment_0.mp4', 'segment_4.mp4', 'scene_concat.txt', 'scene_concat.mp4',
       'caption_0.txt', 'caption_10.txt', 'voiceover.mp3', 'final_short.mp4']) {
-      assert.equal(fs.existsSync(path.join(jobDir, file)), false, `${file} should be removed`);
+      assert.equal(fs.existsSync(path.join(jobDir, file)), file === 'voiceover.mp3', `${file} cleanup state`);
     }
   } finally {
     fs.rmSync(jobDir, { recursive: true, force: true });

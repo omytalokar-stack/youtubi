@@ -5,6 +5,7 @@ import { Transform, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 export const PROCEDURAL_SCENE_COUNT = 5;
+export const STORYBOARD_ACT_COUNT = 4;
 const STOCK_API_TIMEOUT_MS = 10000;
 const MAX_SCENE_IMAGE_BYTES = 1024 * 1024;
 const MAX_TOTAL_IMAGE_BYTES = PROCEDURAL_SCENE_COUNT * MAX_SCENE_IMAGE_BYTES;
@@ -28,7 +29,7 @@ export function validateCanvasAnimationCode(code) {
       /\b(?:while|do)\s*(?:\(|\{)/i.test(code) ||
       /\b(?:fillText|strokeText)\s*\(/i.test(code)) return false;
   const compact = code.replace(/\s+/g, '').toLowerCase();
-  return !/\bctx\.(?:fillrect|rect)\(0,0,w,h\)/.test(compact);
+  return !/ctx\.(?:fillrect|rect)\(0,0,(?:w|540(?:\.0+)?),(?:h|960(?:\.0+)?)\)/.test(compact);
 }
 
 function animationColors(act, index) {
@@ -42,11 +43,13 @@ function animationColors(act, index) {
 
 export function buildFallbackVectorCode(act = {}, index = 0) {
   const [background, accent, light] = animationColors(act, index);
-  const words = `${act.spokenWords || ''} ${act.visualAction || ''}`.toLocaleLowerCase();
+  const words = `${act.spokenSegment || act.spokenWords || ''} ${act.visualAction || ''}`.toLocaleLowerCase();
   const neural = /\b(neural|network|brain|mind|thought|memory|दिमाग|मस्तिष्क|सोच)\b/u.test(words);
   const balance = /\b(balance|scale|weigh|choice|decision|संतुलन|तुलना|चुनाव)\b/u.test(words);
   const spotlight = /\b(spotlight|mask|hidden|secret|reveal|shadow|छिपा|रहस्य|मुखौटा)\b/u.test(words);
   const chess = /\b(chess|step|ladder|strategy|move|board|सीढ़ी|रणनीति|शतरंज)\b/u.test(words);
+  const egoFall = /\b(ego|arrogance|pride|crown|fall|collapse|अहंकार|घमंड|मुकुट|पतन)\b/u.test(words);
+  const templeLotus = /\b(temple|lotus|wisdom|peace|soul|कमल|मंदिर|शांति|ज्ञान)\b/u.test(words);
   if (neural) return `
 ctx.save();ctx.translate(w/2,h*0.47);ctx.rotate(Math.sin(t*0.55)*0.035);
 ctx.shadowColor='${accent}';ctx.shadowBlur=22;ctx.lineWidth=8;ctx.strokeStyle='${accent}';
@@ -73,6 +76,15 @@ ctx.fillStyle='${background}';ctx.strokeStyle='${light}';ctx.lineWidth=9;
 ctx.beginPath();ctx.moveTo(-205,165);ctx.lineTo(-205,105);ctx.lineTo(-105,105);ctx.lineTo(-105,40);ctx.lineTo(-5,40);ctx.lineTo(-5,-25);ctx.lineTo(95,-25);ctx.lineTo(95,-90);ctx.lineTo(205,-90);ctx.lineTo(205,165);ctx.closePath();ctx.fill();ctx.stroke();
 ctx.fillStyle='${accent}';ctx.beginPath();ctx.arc(116,-155,35,0,Math.PI*2);ctx.fill();ctx.fillRect(88,-122,56,30);ctx.fillRect(75,-92,82,19);
 ctx.beginPath();ctx.moveTo(-195,183);ctx.lineTo(198,183);ctx.stroke();ctx.restore();`;
+  if (egoFall) return `
+ctx.save();ctx.translate(w/2,h*0.48);ctx.rotate(Math.sin(t*0.8)*0.035);ctx.shadowColor='${accent}';ctx.shadowBlur=24;ctx.lineWidth=10;
+ctx.strokeStyle='${light}';ctx.fillStyle='${background}';ctx.beginPath();ctx.moveTo(-165,170);ctx.quadraticCurveTo(-150,5,-75,-5);ctx.quadraticCurveTo(0,-95,75,-5);ctx.quadraticCurveTo(150,5,165,170);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.fillStyle='${accent}';ctx.beginPath();ctx.moveTo(-105,-105);ctx.lineTo(-135,-208);ctx.lineTo(-30,-146);ctx.lineTo(0,-235);ctx.lineTo(37,-145);ctx.lineTo(138,-205);ctx.lineTo(105,-105);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.beginPath();ctx.moveTo(-190,190);ctx.lineTo(-98,80);ctx.lineTo(-25,150);ctx.lineTo(40,58);ctx.lineTo(190,190);ctx.stroke();ctx.restore();`;
+  if (templeLotus) return `
+ctx.save();ctx.translate(w/2,h*0.48);ctx.shadowColor='${accent}';ctx.shadowBlur=22;ctx.lineWidth=9;ctx.strokeStyle='${light}';ctx.fillStyle='${background}';
+ctx.beginPath();ctx.moveTo(-195,166);ctx.lineTo(-195,-42);ctx.lineTo(-130,-42);ctx.lineTo(-130,-125);ctx.lineTo(-70,-125);ctx.lineTo(-70,-42);ctx.lineTo(70,-42);ctx.lineTo(70,-125);ctx.lineTo(130,-125);ctx.lineTo(130,-42);ctx.lineTo(195,-42);ctx.lineTo(195,166);ctx.closePath();ctx.fill();ctx.stroke();
+ctx.strokeStyle='${accent}';ctx.lineWidth=12;ctx.beginPath();ctx.ellipse(0,128,112,38,0,Math.PI,Math.PI*2);ctx.moveTo(-112,128);ctx.quadraticCurveTo(-54,15,0,100);ctx.quadraticCurveTo(54,15,112,128);ctx.moveTo(-74,128);ctx.quadraticCurveTo(-32,40,0,100);ctx.quadraticCurveTo(32,40,74,128);ctx.stroke();ctx.restore();`;
   return `
 ctx.save();ctx.translate(w/2,h*0.48);ctx.shadowColor='${accent}';ctx.shadowBlur=24;ctx.lineWidth=9;
 ctx.fillStyle='${background}';ctx.strokeStyle='${accent}';
@@ -115,21 +127,22 @@ export function generateSceneAssets(scenePrompts, visualQueries = []) {
 }
 
 export function createStoryboardSceneAssets(storyboard, animationCodes = []) {
-  if (!Array.isArray(storyboard) || storyboard.length !== PROCEDURAL_SCENE_COUNT) {
-    throw new TypeError(`Exactly ${PROCEDURAL_SCENE_COUNT} storyboard acts are required.`);
+  if (!Array.isArray(storyboard) || storyboard.length !== STORYBOARD_ACT_COUNT) {
+    throw new TypeError(`Exactly ${STORYBOARD_ACT_COUNT} storyboard acts are required.`);
   }
   if (!Array.isArray(animationCodes) ||
       (animationCodes.length > 0 && animationCodes.length !== storyboard.length)) {
     throw new TypeError(`Canvas animation code must contain exactly ${storyboard.length} entries.`);
   }
   return storyboard.map((act, index) => {
-    if (!act || typeof act.spokenWords !== 'string' || !act.spokenWords.trim()) {
-      throw new TypeError(`Storyboard act ${index + 1} needs its spoken words.`);
+    const spokenSegment = act?.spokenSegment || act?.spokenWords;
+    if (!act || typeof spokenSegment !== 'string' || !spokenSegment.trim()) {
+      throw new TypeError(`Storyboard act ${index + 1} needs its locked spoken segment.`);
     }
     const generatedCode = animationCodes[index];
     return {
       type: 'canvas',
-      prompt: `${act.visualAction || act.spokenWords}; camera: ${act.cameraMotion || 'steady'}`,
+      prompt: `${act.visualAction || spokenSegment}; camera: ${act.cameraMotion || 'steady'}`,
       visualQuery: '',
       act,
       animationCode: validateCanvasAnimationCode(generatedCode)

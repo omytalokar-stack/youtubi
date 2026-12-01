@@ -1,15 +1,45 @@
 import { GoogleGenAI } from '@google/genai';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import { FFMPEG_TIMEOUT_MS } from './renderService.js';
+import {
+  buildAtempoFilter, FFMPEG_TIMEOUT_MS, probeAudioDuration
+} from './renderService.js';
 import { withGeminiKey } from './geminiApiKeys.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_TTS_ATTEMPTS = 3;
 const TTS_RETRY_BASE_MS = 500;
+export const MAX_VOICEOVER_DURATION_SECONDS = 24;
+const TEMPO_FIT_TARGET_SECONDS = 23.95;
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+export async function fitVoiceoverDuration(
+  sourcePath, outputPath, signal, runFfmpeg = execFileAsync, measureDuration = probeAudioDuration
+) {
+  const sourceDuration = await measureDuration(sourcePath, signal);
+  try {
+    if (sourceDuration > MAX_VOICEOVER_DURATION_SECONDS) {
+      await runFfmpeg(process.env.FFMPEG_PATH || 'ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-y', '-threads', '1', '-i', sourcePath,
+        '-filter:a', buildAtempoFilter(sourceDuration, TEMPO_FIT_TARGET_SECONDS),
+        '-codec:a', 'libmp3lame', '-b:a', '128k', outputPath
+      ], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 50 * 1024 * 1024, signal });
+    } else {
+      await fs.rename(sourcePath, outputPath);
+    }
+    const durationSeconds = await measureDuration(outputPath, signal);
+    if (durationSeconds > MAX_VOICEOVER_DURATION_SECONDS) {
+      throw new Error(`Tempo-fitted Gemini voiceover is ${durationSeconds.toFixed(3)}s; maximum is ${MAX_VOICEOVER_DURATION_SECONDS}s.`);
+    }
+    return durationSeconds;
+  } catch (error) {
+    await fs.rm(outputPath, { force: true });
+    throw error;
+  }
+}
 
 export function sanitizeNarrationText(text) {
   return String(text || '')
@@ -76,6 +106,7 @@ export async function generateVoiceover(script, language, jobDir, signal) {
       });
     }));
   const wav = path.join(jobDir, 'voiceover.wav');
+  const originalMp3 = path.join(jobDir, 'voiceover-original.mp3');
   const mp3 = path.join(jobDir, 'voiceover.mp3');
   const rate = Number(mimeType.match(/rate=(\d+)/)?.[1] || 24000);
   const header = Buffer.alloc(44);
@@ -84,18 +115,19 @@ export async function generateVoiceover(script, language, jobDir, signal) {
   header.writeUInt16LE(1, 22); header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28);
   header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write('data', 36);
   header.writeUInt32LE(data.length, 40);
-  const fs = await import('node:fs/promises');
-  let encoded = false;
+  let completed = false;
   try {
     await fs.writeFile(wav, Buffer.concat([header, data]));
     await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-y', '-threads', '1', '-i', wav,
-      '-codec:a', 'libmp3lame', '-b:a', '128k', mp3
+      '-codec:a', 'libmp3lame', '-b:a', '128k', originalMp3
     ], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 50 * 1024 * 1024, signal });
-    encoded = true;
-    return mp3;
+    const durationSeconds = await fitVoiceoverDuration(originalMp3, mp3, signal);
+    completed = true;
+    return { audioPath: mp3, durationSeconds };
   } finally {
     await fs.rm(wav, { force: true });
-    if (!encoded) await fs.rm(mp3, { force: true });
+    await fs.rm(originalMp3, { force: true });
+    if (!completed) await fs.rm(mp3, { force: true });
   }
 }

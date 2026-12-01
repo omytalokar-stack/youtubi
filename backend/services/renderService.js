@@ -10,7 +10,9 @@ import { buildFallbackVectorCode, resolveStockSceneAssets, validateCanvasAnimati
 
 const execFileAsync = promisify(execFile);
 const SCENE_COUNT = 5;
+const CANVAS_ACT_COUNT = 4;
 const SCENE_DURATION = 6;
+const MAX_CANVAS_DURATION_SECONDS = 24;
 export const OUTPUT_WIDTH = 540;
 export const OUTPUT_HEIGHT = 960;
 export const FPS = 8;
@@ -189,11 +191,13 @@ function compileCanvasAnimation(code, filename) {
 export async function renderStoryboardFrames({
   sceneAssets, hook, subtitleBeats, jobDir, signal, duration = OUTPUT_DURATION
 }) {
-  if (!Array.isArray(sceneAssets) || sceneAssets.length !== SCENE_COUNT ||
+  if (!Array.isArray(sceneAssets) || sceneAssets.length !== CANVAS_ACT_COUNT ||
       sceneAssets.some((asset) => asset?.type !== 'canvas')) {
-    throw new TypeError(`Exactly ${SCENE_COUNT} Canvas storyboard scenes are required.`);
+    throw new TypeError(`Exactly ${CANVAS_ACT_COUNT} Canvas storyboard scenes are required.`);
   }
-  if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Storyboard duration must be positive.');
+  if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_CANVAS_DURATION_SECONDS) {
+    throw new RangeError(`Storyboard duration must be within 0..${MAX_CANVAS_DURATION_SECONDS} seconds.`);
+  }
   const fontPath = resolveCaptionFontPath();
   GlobalFonts.registerFromPath(fontPath, 'Noto Sans Devanagari');
   const frames = Math.ceil(duration * FPS);
@@ -287,7 +291,11 @@ export async function renderStoryboardFrames({
     }
     drawWordBeatCaption(mainContext, wordEvents, time);
     const frameName = `vector-story-${String(frame).padStart(6, '0')}.jpg`;
-    await fs.promises.writeFile(path.join(jobDir, frameName), mainCanvas.toBuffer('image/jpeg', { quality: 82 }));
+    const frameBuffer = mainCanvas.toBuffer('image/jpeg', { quality: 82 });
+    if (frameBuffer.length >= 2 * 1024 * 1024) {
+      throw new Error(`Rendered Canvas frame ${frameName} exceeds the 2 MB size limit.`);
+    }
+    await fs.promises.writeFile(path.join(jobDir, frameName), frameBuffer);
   }
   return { frameCount: frames, framePattern: path.join(jobDir, CANVAS_FRAME_PATTERN), duration };
 }
@@ -340,7 +348,7 @@ export function buildStoryboardMuxArgs({
   return args;
 }
 
-async function probeAudioDuration(audioPath, signal) {
+export async function probeAudioDuration(audioPath, signal) {
   const ffprobePath = process.env.FFPROBE_PATH ||
     (process.env.FFMPEG_PATH
       ? path.join(path.dirname(process.env.FFMPEG_PATH), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
@@ -353,19 +361,28 @@ async function probeAudioDuration(audioPath, signal) {
   return duration;
 }
 
-async function renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, jobDir, signal }) {
+async function renderCanvasShort({
+  sceneAssets, audioPath, durationSeconds, hook, subtitleBeats, jobDir, signal
+}) {
   if (typeof audioPath !== 'string' || !fs.existsSync(audioPath)) {
     throw new TypeError('A generated voiceover audio file is required for Canvas rendering.');
   }
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 ||
+      durationSeconds > MAX_CANVAS_DURATION_SECONDS) {
+    throw new RangeError(`Measured voiceover duration must be within 0..${MAX_CANVAS_DURATION_SECONDS} seconds.`);
+  }
   const outputPath = path.join(jobDir, 'short_output.mp4');
-  const frames = Array.from({ length: Math.ceil(OUTPUT_DURATION * FPS) }, (_, index) =>
+  const frames = Array.from({ length: Math.ceil(durationSeconds * FPS) }, (_, index) =>
     path.join(jobDir, `vector-story-${String(index).padStart(6, '0')}.jpg`)
   );
   let rendered = false;
   try {
     const audioDuration = await probeAudioDuration(audioPath, signal);
+    if (Math.abs(audioDuration - durationSeconds) > 0.05) {
+      throw new Error(`Measured voiceover duration changed from ${durationSeconds.toFixed(3)}s to ${audioDuration.toFixed(3)}s before rendering.`);
+    }
     const frameResult = await renderStoryboardFrames({
-      sceneAssets, hook, subtitleBeats, jobDir, signal, duration: OUTPUT_DURATION
+      sceneAssets, hook, subtitleBeats, jobDir, signal, duration: durationSeconds
     });
     const bgmPath = process.env.OPTIONAL_BGM_PATH;
     const hasBgm = Boolean(bgmPath && fs.existsSync(bgmPath));
@@ -376,7 +393,7 @@ async function renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, 
       hasBgm,
       bgmPath,
       outputPath,
-      duration: OUTPUT_DURATION
+      duration: durationSeconds
     });
     await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', args, {
       timeout: FFMPEG_TIMEOUT_MS,
@@ -388,7 +405,6 @@ async function renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, 
   } finally {
     await Promise.all([
       ...frames.map((filePath) => fs.promises.rm(filePath, { force: true })),
-      ...(isWithinJobDirectory(jobDir, audioPath) ? [fs.promises.rm(audioPath, { force: true })] : []),
       ...(!rendered ? [fs.promises.rm(outputPath, { force: true })] : [])
     ]);
   }
@@ -597,20 +613,16 @@ export function buildFinalRenderArgs({
   return args;
 }
 
-function isWithinJobDirectory(jobDir, filePath) {
-  if (!filePath) return false;
-  const relative = path.relative(path.resolve(jobDir), path.resolve(filePath));
-  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-
 export async function renderShort({
-  sceneAssets, audioPath, hook, subtitleBeats, jobDir, signal, excludedMediaIds = []
+  sceneAssets, audioPath, durationSeconds, hook, subtitleBeats, jobDir, signal, excludedMediaIds = []
 }) {
-  if (!Array.isArray(sceneAssets) || sceneAssets.length !== SCENE_COUNT) {
-    throw new TypeError(`Exactly ${SCENE_COUNT} generated scenes are required.`);
+  if (!Array.isArray(sceneAssets) ||
+      (sceneAssets.length !== SCENE_COUNT &&
+        !(sceneAssets.length === CANVAS_ACT_COUNT && sceneAssets.every((asset) => asset?.type === 'canvas')))) {
+    throw new TypeError(`Exactly ${SCENE_COUNT} legacy scenes or ${CANVAS_ACT_COUNT} Canvas acts are required.`);
   }
-  if (sceneAssets.every((asset) => asset?.type === 'canvas')) {
-    return renderCanvasShort({ sceneAssets, audioPath, hook, subtitleBeats, jobDir, signal });
+  if (sceneAssets.length === CANVAS_ACT_COUNT) {
+    return renderCanvasShort({ sceneAssets, audioPath, durationSeconds, hook, subtitleBeats, jobDir, signal });
   }
   const outputPath = path.join(jobDir, 'final_short.mp4');
   const segmentPaths = sceneAssets.map((_, index) => path.join(jobDir, `segment_${index}.mp4`));
@@ -665,7 +677,6 @@ export async function renderShort({
         .filter((asset) => asset.type === 'video' || asset.type === 'image')
         .map((asset) => asset.path))
     ];
-    if (isWithinJobDirectory(jobDir, audioPath)) cleanupPaths.push(audioPath);
     if (!rendered) cleanupPaths.push(outputPath);
     await Promise.all(cleanupPaths.map((filePath) => fs.promises.rm(filePath, { force: true })));
   }
