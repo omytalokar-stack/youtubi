@@ -62,6 +62,36 @@ test('regenerates an overlong Gemini script before rejecting it', async () => {
   assert.equal(calls, 2);
 });
 
+test('gives sentence-specific word counts when correcting spoken sentences', async () => {
+  const invalidBeats = [...scenes];
+  invalidBeats[0] = 'The gardener drops one tiny seed into an ordinary mug.';
+  invalidBeats[1] = 'Warm steam softly softens the soil while hidden roots begin reaching downward.';
+  const invalidDraft = validDraft({
+    script: invalidBeats.join(' '),
+    subtitleBeats: invalidBeats,
+    loopEnding: invalidBeats.at(-1),
+    scenes: invalidBeats.map((sentence, index) => ({
+      ...validDraft().scenes[index],
+      sentence,
+      visualQuery: `distinct scene ${index + 1} ${sentence}`
+    }))
+  });
+  const prompts = [];
+  let calls = 0;
+  const result = await generateScriptDraft(
+    'Create a Short.',
+    async (prompt) => {
+      prompts.push(prompt);
+      return JSON.stringify(calls++ === 0 ? invalidDraft : validDraft());
+    },
+    validateCreativeDraft
+  );
+
+  assert.equal(result.script, scenes.join(' '));
+  assert.match(prompts[1], /space-separated word counts by sentence: \[10,12,11,11,11\]/);
+  assert.match(prompts[1], /exactly 12 words per sentence \(60 words total\)/);
+});
+
 test('reports the final word count after five corrective generations', async () => {
   let calls = 0;
   await assert.rejects(

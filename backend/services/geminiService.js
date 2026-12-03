@@ -533,9 +533,16 @@ Correction required: The previous response was not valid JSON. Return a complete
     const rejectedTitles = /similar to a recent video/i.test(issue)
       ? [result.title, result.topic].filter(Boolean)
       : [];
+    const sentenceWordCounts = issue === 'every spoken sentence must contain 11-14 words'
+      ? splitSentences(result.script).map(scriptWordCount)
+      : null;
+    const wordCountCorrection = sentenceWordCounts
+      ? `Current space-separated word counts by sentence: ${JSON.stringify(sentenceWordCounts)}. Rewrite exactly 12 words per sentence (60 words total), preserving meaning and flow. Update subtitleBeats and scenes[i].sentence to match each sentence exactly, and set loopEnding to sentence five.`
+      : '';
+    const targetWordCount = sentenceWordCounts ? '' : 'Target 62 words and ';
     correctionPrompt = `${prompt}
 
-Correction required: ${issue}. Rewrite the complete JSON to satisfy every requested script, hook, loop, topic-uniqueness, scene-query, and alignment constraint. The title is metadata only: never speak or repeat it verbatim in the script. Start the spoken opening directly with the story action. Target 62 words and keep subtitleBeats and scenes aligned exactly to the rewritten script.
+Correction required: ${issue}. ${wordCountCorrection} Rewrite the complete JSON to satisfy every requested script, hook, loop, topic-uniqueness, scene-query, and alignment constraint. The title is metadata only: never speak or repeat it verbatim in the script. Start the spoken opening directly with the story action. ${targetWordCount}keep subtitleBeats and scenes aligned exactly to the rewritten script.
 ${rejectedTitles.length ? `Do not reuse these rejected title or topic strings: ${JSON.stringify(rejectedTitles)}.` : ''}
 Previous JSON: ${JSON.stringify(result)}`;
   }
