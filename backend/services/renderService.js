@@ -83,9 +83,16 @@ function shouldShowHookBanner(hook, openingBeat) {
 
   const openingWords = String(openingBeat || '').toLocaleLowerCase()
     .replace(/[\p{P}\p{S}]/gu, ' ').trim().split(/\s+/).filter(Boolean);
-  return !openingWords.some((_, index) =>
-    hookWords.every((word, offset) => openingWords[index + offset] === word)
-  );
+  const spokenWordCounts = new Map();
+  for (const word of openingWords) {
+    spokenWordCounts.set(word, (spokenWordCounts.get(word) || 0) + 1);
+  }
+  return !hookWords.every((word) => {
+    const count = spokenWordCounts.get(word) || 0;
+    if (!count) return false;
+    spokenWordCounts.set(word, count - 1);
+    return true;
+  });
 }
 
 export function buildCaptionEvents(beats, hook, duration = OUTPUT_DURATION) {

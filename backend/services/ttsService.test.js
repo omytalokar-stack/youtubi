@@ -48,6 +48,26 @@ test('sends only the supplied script text to TTS, without title metadata', async
   assert.notEqual(ttsInput, `${title} ${script}`);
 });
 
+test('retries transient fetch and abort errors before returning TTS audio', async () => {
+  for (const error of [
+    new Error('Non-retryable exception sending request'),
+    Object.assign(new Error('The request timed out'), { name: 'AbortError' }),
+    Object.assign(new Error('Response timeout'), { status: 408 })
+  ]) {
+    const backoffs = [];
+    let calls = 0;
+    const result = await generateTtsAudio('Narration', 'English', async () => {
+      calls += 1;
+      if (calls === 1) throw error;
+      return audioResponse();
+    }, async (milliseconds) => backoffs.push(milliseconds));
+
+    assert.equal(result.data.length, 3);
+    assert.equal(calls, 2);
+    assert.deepEqual(backoffs, [500]);
+  }
+});
+
 test('caps empty-audio retries at three attempts with exponential backoff', async () => {
   const prompts = [];
   const backoffs = [];

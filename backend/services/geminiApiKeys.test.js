@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+for (const name of Object.keys(process.env)) {
+  if (/^GEMINI_API_KEY(?:_\d+)?$/.test(name)) delete process.env[name];
+}
 process.env.GEMINI_API_KEY = 'test-key-one';
 process.env.GEMINI_API_KEY_2 = 'test-key-two';
 process.env.GEMINI_API_KEYS = '';
 
 const {
   GEMINI_HTTP_TIMEOUT_MS, GEMINI_TEXT_MODELS,
-  withGeminiKey, withGeminiModels, resetGeminiKeyStateForTests
+  getGeminiErrorDetails, withGeminiKey, withGeminiModels, resetGeminiKeyStateForTests
 } = await import('./geminiApiKeys.js');
 
 test('configures the requested model cascade and 25-second Gemini HTTP timeout', () => {
@@ -35,6 +38,43 @@ test('withGeminiKey rotates keys and retries 404, 429, and 503 responses', async
   }
 });
 
+test('discovers numbered and listed keys in order, filtering duplicates and placeholders', async (t) => {
+  const originalEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      name === 'GEMINI_API_KEY' || name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY_\d+$/.test(name)
+    )
+  );
+  for (const name of Object.keys(process.env)) {
+    if (name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY(?:_\d+)?$/.test(name)) delete process.env[name];
+  }
+  Object.assign(process.env, {
+    GEMINI_API_KEY: ' main-key ',
+    GEMINI_API_KEY_1: ' numbered-one ',
+    GEMINI_API_KEY_2: 'main-key',
+    GEMINI_API_KEY_3: 'YOUR_GEMINI_API_KEY',
+    GEMINI_API_KEY_4: '',
+    GEMINI_API_KEY_5: 'numbered-five',
+    GEMINI_API_KEY_11: 'numbered-eleven',
+    GEMINI_API_KEYS: 'listed-one, placeholder\n listed-two \n numbered-one'
+  });
+  resetGeminiKeyStateForTests();
+  t.after(() => {
+    for (const name of Object.keys(process.env)) {
+      if (name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY(?:_\d+)?$/.test(name)) delete process.env[name];
+    }
+    Object.assign(process.env, originalEnvironment);
+    resetGeminiKeyStateForTests();
+  });
+
+  const seenKeys = [];
+  for (let index = 0; index < 6; index += 1) {
+    seenKeys.push(await withGeminiKey(async (key) => key));
+  }
+  assert.deepEqual(seenKeys, [
+    'main-key', 'numbered-one', 'numbered-five', 'numbered-eleven', 'listed-one', 'listed-two'
+  ]);
+});
+
 test('withGeminiKey cools down a rate-limited key and uses the next key on later calls', async () => {
   resetGeminiKeyStateForTests();
   const firstSeen = [];
@@ -53,6 +93,59 @@ test('withGeminiKey cools down a rate-limited key and uses the next key on later
   });
   assert.equal(later, 'healthy');
   assert.deepEqual(laterSeen, ['test-key-two']);
+});
+
+test('retries transport failures across every key and then falls back to the next model', async () => {
+  resetGeminiKeyStateForTests();
+  const calls = [];
+  const transportError = Object.assign(
+    new Error('Non-retryable exception sending request'),
+    { cause: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }) }
+  );
+  const result = await withGeminiModels(['model-a', 'model-b'], async (key, model) => {
+    calls.push({ key, model });
+    if (model === 'model-a' || key === 'test-key-one') throw transportError;
+    return 'recovered';
+  });
+
+  assert.equal(result, 'recovered');
+  assert.deepEqual(calls, [
+    { key: 'test-key-one', model: 'model-a' },
+    { key: 'test-key-two', model: 'model-a' },
+    { key: 'test-key-one', model: 'model-b' },
+    { key: 'test-key-two', model: 'model-b' }
+  ]);
+});
+
+test('logs Gemini status, code, and cause while redacting query keys and configured secrets', async () => {
+  const error = Object.assign(
+    new Error('Request URL: https://example.test/generate?key=test-key-one&alt=json'),
+    {
+      status: 503,
+      code: 'UNAVAILABLE',
+      cause: Object.assign(new Error('TLS connection reset'), { code: 'ECONNRESET' })
+    }
+  );
+
+  const details = getGeminiErrorDetails(error);
+  assert.equal(details.status, 503);
+  assert.equal(details.code, 'UNAVAILABLE');
+  assert.equal(details.cause, 'ECONNRESET');
+  assert.match(details.message, /key=\[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(details), /test-key-one/);
+
+  const logged = [];
+  const originalError = console.error;
+  console.error = (...values) => logged.push(values);
+  try {
+    await assert.rejects(withGeminiKey(async () => { throw error; }, 1), /key=\[REDACTED\]/);
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(logged[0][1].status, 503);
+  assert.equal(logged[0][1].code, 'UNAVAILABLE');
+  assert.equal(logged[0][1].cause, 'ECONNRESET');
+  assert.doesNotMatch(JSON.stringify(logged), /test-key-one/);
 });
 
 test('withGeminiModels falls back in order while continuing key rotation', async () => {

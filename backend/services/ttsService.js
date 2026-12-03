@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
@@ -6,7 +5,9 @@ import path from 'node:path';
 import {
   buildAtempoFilter, FFMPEG_TIMEOUT_MS, probeAudioDuration
 } from './renderService.js';
-import { withGeminiKey } from './geminiApiKeys.js';
+import {
+  createGeminiClient, logGeminiRequestError, sanitizeGeminiError, withGeminiKey
+} from './geminiApiKeys.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_TTS_ATTEMPTS = 3;
@@ -74,11 +75,13 @@ export async function generateTtsAudio(script, language, generateResponse, wait 
       lastError = new Error('Gemini TTS returned no audio.');
       narration = sanitizeNarrationText(script);
     } catch (error) {
-      if (error?.name === 'AbortError') throw error;
       const status = Number(error?.status ?? error?.response?.status);
-      if (/Configure at least one Gemini API key/.test(error?.message || '') ||
-          (status >= 400 && status < 500 && status !== 429)) {
-        throw error;
+      if (/Configure at least one Gemini API key/.test(error?.message || '')) {
+        throw sanitizeGeminiError(error);
+      }
+      if (status >= 400 && status < 500 && ![408, 425, 429].includes(status)) {
+        logGeminiRequestError('Gemini TTS request failed', error);
+        throw sanitizeGeminiError(error);
       }
       lastError = error;
     }
@@ -89,13 +92,15 @@ export async function generateTtsAudio(script, language, generateResponse, wait 
   if (lastError?.message === 'Gemini TTS returned no audio.') {
     throw new Error(`Gemini TTS returned no audio after ${MAX_TTS_ATTEMPTS} attempts.`);
   }
-  throw lastError || new Error('Gemini TTS audio generation failed.');
+  const error = lastError || new Error('Gemini TTS audio generation failed.');
+  logGeminiRequestError('Gemini TTS retries exhausted', error);
+  throw sanitizeGeminiError(error);
 }
 
 export async function generateVoiceover(script, language, jobDir, signal) {
   const { data, mimeType } = await generateTtsAudio(script, language, (narration, requestedLanguage) =>
     withGeminiKey(async (apiKey) => {
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = createGeminiClient(apiKey);
       return ai.models.generateContent({
         model: process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts',
         contents: [{ parts: [{ text: `Read this ${requestedLanguage} YouTube Short script clearly and expressively:\n${narration}` }] }],
@@ -104,7 +109,7 @@ export async function generateVoiceover(script, language, jobDir, signal) {
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }
         }
       });
-    }));
+    }, undefined, { logFailure: false }));
   const wav = path.join(jobDir, 'voiceover.wav');
   const originalMp3 = path.join(jobDir, 'voiceover-original.mp3');
   const mp3 = path.join(jobDir, 'voiceover.mp3');

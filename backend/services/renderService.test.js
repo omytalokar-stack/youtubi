@@ -63,6 +63,9 @@ test('hides invalid or opening-caption-duplicate hook banners', () => {
   assert.equal(buildCaptionEvents(beats, 'Watch this twist').some((event) => event.position === 'top'), false);
   assert.equal(buildCaptionEvents(beats, 'A curiosity hook that is too long').some((event) => event.position === 'top'), false);
   assert.equal(buildCaptionEvents(beats, 'Garden secret').some((event) => event.position === 'top'), true);
+  const duplicateWords = ['A secret sits inside this garden today.', ...beats.slice(1)];
+  assert.equal(buildCaptionEvents(duplicateWords, 'Garden secret').some((event) => event.position === 'top'), false);
+  assert.equal(buildCaptionEvents(['Very secret today.', ...beats.slice(1)], 'Very very secret').some((event) => event.position === 'top'), true);
 });
 
 test('places the final spoken beat in the last three seconds', () => {

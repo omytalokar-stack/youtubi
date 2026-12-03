@@ -459,7 +459,7 @@ Locked narration segments: ${JSON.stringify(segments)}.`;
       });
     return validateStoryboardResponse(parseJson(responseText), segments);
   } catch (error) {
-    console.warn(`Storyboard Director failed; using a script-aligned offline storyboard: ${error.message}`);
+    console.warn('Storyboard Director failed; using a script-aligned offline storyboard.');
     return fallbackStoryboard(expectedSegments);
   }
 }
@@ -500,7 +500,7 @@ Locked storyboard with exact segment timing: ${JSON.stringify(storyboard)}`;
       });
     return validateAnimationResponse(parseJson(responseText), storyboard);
   } catch (error) {
-    console.warn(`Gemini Canvas animation generation failed; using offline vector illustrations: ${error.message}`);
+    console.warn('Gemini Canvas animation generation failed; using offline vector illustrations.');
     return storyboard.map((act, index) => buildFallbackVectorCode(act, index));
   }
 }

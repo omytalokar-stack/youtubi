@@ -1,17 +1,23 @@
 import { GoogleGenAI } from '@google/genai';
 
 function getConfiguredKeys() {
+  const numberedKeys = Object.entries(process.env)
+    .map(([name, value]) => ({ match: name.match(/^GEMINI_API_KEY_(\d+)$/), value }))
+    .filter(({ match, value }) => match && Number(match[1]) > 0 && typeof value === 'string')
+    .sort((left, right) => Number(left.match[1]) - Number(right.match[1]))
+    .map(({ value }) => value);
   const configuredKeys = [
     process.env.GEMINI_API_KEY,
-    process.env.GEMINI_API_KEY_2,
-    ...(process.env.GEMINI_API_KEYS || '').split(',')
-  ].filter((key) => typeof key === 'string').map((key) => key.trim()).filter(Boolean);
+    ...numberedKeys,
+    ...(process.env.GEMINI_API_KEYS || '').split(/[,\r\n]+/)
+  ].filter((key) => typeof key === 'string').map((key) => key.trim()).filter((key) => key && !isPlaceholderKey(key));
   return [...new Set(configuredKeys)];
 }
 
 let nextIndex = 0;
-const backoffStatuses = new Set([401, 403, 404, 429, 503]);
-const retryBackoffMs = 1500;
+const modelFallbackStatuses = new Set([401, 403, 404, 408, 425, 429]);
+const retryBackoffMs = 250;
+const rateLimitBackoffMs = 500;
 const keyCooldownUntil = new Map();
 const keyCooldownMs = 60 * 1000;
 export const GEMINI_HTTP_TIMEOUT_MS = 25_000;
@@ -22,20 +28,85 @@ export const GEMINI_TEXT_MODELS = [
   'gemini-3.5-flash-lite'
 ];
 
+function isPlaceholderKey(key) {
+  const normalized = key.toLowerCase()
+    .replace(/[<>{}]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /^(?:your(?:\s+\w+){0,3}\s+(?:api\s+)?key(?:\s+here)?|(?:replace|insert|enter|change)\s+(?:your\s+)?(?:gemini\s+)?api\s+key(?:\s+here)?|(?:placeholder|example|sample)(?:\s+(?:api\s+)?key)?|change me(?: later)?|changeme|replace me|insert key|enter key)$/.test(normalized);
+}
+
 function statusCode(error) {
   if (!error || typeof error !== 'object') return undefined;
   const status = Number(error.status ?? error.response?.status);
   if (Number.isInteger(status) && status > 0) return status;
-  const details = `${error.code || ''} ${error.message || ''}`;
+  const details = `${error.code || ''} ${error.message || ''} ${error.cause?.code || ''} ${error.cause?.message || ''}`;
   if (/NOT_FOUND/i.test(details)) return 404;
-  if (/RESOURCE_EXHAUSTED/i.test(details)) return 429;
+  if (/RESOURCE_EXHAUSTED|quota exhausted|rate limit/i.test(details)) return 429;
   if (/UNAVAILABLE/i.test(details)) return 503;
   return undefined;
 }
 
+function isTransportFailure(error) {
+  const details = [
+    error?.name, error?.code, error?.message,
+    error?.cause?.name, error?.cause?.code, error?.cause?.message
+  ].filter(Boolean).join(' ').toLowerCase();
+  return /exception\s+sending request|fetch failed|econnreset|etimedout|eai_again|enotfound|econnrefused|econnaborted|ehostunreach|epipe|socket hang up|und_err_(?:connect|headers|body)_timeout|aborterror|tls|dns|timed?\s*out|network error/.test(details);
+}
+
 function shouldRetryKey(error) {
+  if (isTransportFailure(error)) return true;
   const status = statusCode(error);
-  return status === undefined || [401, 403, 404, 429].includes(status) || status >= 500;
+  return status === undefined
+    ? isTransportFailure(error) || /quota exhausted|rate limit/i.test(`${error?.message || ''} ${error?.cause?.message || ''}`)
+    : modelFallbackStatuses.has(status) || status >= 500;
+}
+
+function shouldBackoff(error) {
+  const status = statusCode(error);
+  return status === 429 || status >= 500 || isTransportFailure(error);
+}
+
+function redactGeminiSecrets(value) {
+  let safeValue = String(value ?? '');
+  for (const secret of getConfiguredKeys()) {
+    safeValue = safeValue.split(secret).join('[REDACTED]');
+  }
+  return safeValue
+    .replace(/([?&]key=)[^&#\s"'<>]+/gi, '$1[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]');
+}
+
+export function getGeminiErrorDetails(error) {
+  const cause = error?.cause;
+  return {
+    status: error?.status ?? error?.response?.status,
+    code: redactGeminiSecrets(error?.code),
+    cause: redactGeminiSecrets(cause?.code || cause?.message),
+    message: redactGeminiSecrets(error?.message || error)
+  };
+}
+
+export function logGeminiRequestError(context, error) {
+  console.error(`${context}: Gemini request failed`, getGeminiErrorDetails(error));
+}
+
+export function sanitizeGeminiError(error) {
+  const details = getGeminiErrorDetails(error);
+  const safeError = new Error(details.message || 'Gemini request failed.');
+  safeError.name = error?.name || 'Error';
+  if (error?.status !== undefined) safeError.status = error.status;
+  else if (error?.response?.status !== undefined) safeError.response = { status: error.response.status };
+  if (error?.code !== undefined) safeError.code = details.code;
+  if (error?.cause !== undefined) {
+    safeError.cause = {
+      ...(error.cause?.code !== undefined ? { code: redactGeminiSecrets(error.cause.code) } : {}),
+      ...(error.cause?.message !== undefined ? { message: redactGeminiSecrets(error.cause.message) } : {})
+    };
+  }
+  return safeError;
 }
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -57,7 +128,7 @@ function selectAvailableKey(keys) {
 
 function putKeyOnCooldown(apiKey, error) {
   const status = statusCode(error);
-  if ([401, 403, 429, 503].includes(status) || status === undefined) {
+  if ([401, 403, 429].includes(status)) {
     keyCooldownUntil.set(apiKey, Date.now() + keyCooldownMs);
   }
 }
@@ -77,7 +148,7 @@ export function createGeminiClient(apiKey) {
   });
 }
 
-export async function withGeminiKey(operation, attempts) {
+export async function withGeminiKey(operation, attempts, { logFailure = true } = {}) {
   const keys = getConfiguredKeys();
   if (!keys.length) throw new Error('Configure at least one Gemini API key.');
   const requestedAttempts = Number.isInteger(attempts) ? attempts : keys.length;
@@ -91,14 +162,18 @@ export async function withGeminiKey(operation, attempts) {
       return result;
     } catch (error) {
       lastError = error;
-      if (!shouldRetryKey(error)) throw error;
+      if (!shouldRetryKey(error)) {
+        if (logFailure) logGeminiRequestError('Gemini key request failed', error);
+        throw sanitizeGeminiError(error);
+      }
       putKeyOnCooldown(key, error);
-      if (backoffStatuses.has(statusCode(error)) && attempt + 1 < maxAttempts) {
-        await delay(retryBackoffMs);
+      if (shouldBackoff(error) && attempt + 1 < maxAttempts) {
+        await delay(statusCode(error) === 429 ? rateLimitBackoffMs : retryBackoffMs);
       }
     }
   }
-  throw lastError || new Error('Gemini request failed.');
+  if (lastError && logFailure) logGeminiRequestError('Gemini key rotation exhausted', lastError);
+  throw sanitizeGeminiError(lastError || new Error('Gemini request failed.'));
 }
 
 export async function withGeminiModels(models, operation) {
@@ -108,14 +183,18 @@ export async function withGeminiModels(models, operation) {
   let lastError;
   for (let index = 0; index < models.length; index += 1) {
     try {
-      return await withGeminiKey((apiKey) => operation(apiKey, models[index]));
+      return await withGeminiKey((apiKey) => operation(apiKey, models[index]), undefined, { logFailure: false });
     } catch (error) {
       lastError = error;
       const status = statusCode(error);
-      if ((status !== undefined && !backoffStatuses.has(status) && status < 500) ||
-          index + 1 === models.length) throw error;
-      await delay(retryBackoffMs);
+      if (!shouldRetryKey(error) || index + 1 === models.length) {
+        logGeminiRequestError('Gemini model and key failover exhausted', error);
+        throw sanitizeGeminiError(error);
+      }
+      if (shouldBackoff(error)) {
+        await delay(status === 429 ? rateLimitBackoffMs : retryBackoffMs);
+      }
     }
   }
-  throw lastError || new Error('Gemini model fallback failed.');
+  throw sanitizeGeminiError(lastError || new Error('Gemini model fallback failed.'));
 }

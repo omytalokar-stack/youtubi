@@ -366,7 +366,7 @@ test('retries persisted retryable failures, including OMES, without requiring au
           mode: 'omes',
           scheduledDateIst: currentDate,
           scheduledTimeIst: '23:30',
-          reason: 'Retryable HTTP Error:',
+          reason: 'fetch failed: UND_ERR_CONNECT_TIMEOUT',
           retryCount: 0
         }
       }
@@ -409,6 +409,41 @@ test('retries persisted retryable failures, including OMES, without requiring au
   assert.equal(prepared.dueProfiles[2].automation.lastRun.mode, 'omes');
   assert.ok(saved.every(({ run }) => /previously failed/.test(run.reason)));
   assert.ok(saved.every(({ run }) => run.scheduledDateIst === currentDate));
+});
+
+test('treats Gemini sending-request failures as retryable scheduled failures', async (t) => {
+  const originalFind = ChannelProfile.find;
+  const channelId = `UC${'n'.repeat(22)}`;
+  ChannelProfile.find = () => ({
+    lean: async () => [{
+      channelId,
+      autoPublishEnabled: true,
+      publishTimeIst: '16:00',
+      lastAutoPublishedDateIst: '',
+      automation: {
+        omes: { enabled: false },
+        lastRun: {
+          status: 'failed',
+          source: 'scheduled',
+          mode: 'auto-upload',
+          scheduledDateIst: '2026-12-02',
+          scheduledTimeIst: '16:00',
+          reason: 'Non-retryable exception sending request; fetch failed; AbortError',
+          retryCount: 0
+        }
+      }
+    }]
+  });
+  t.after(() => { ChannelProfile.find = originalFind; });
+
+  const saved = [];
+  const prepared = await prepareScheduledRun({
+    now: new Date('2026-12-02T10:30:00.000Z'),
+    recordRun: async (id, run) => saved.push({ id, run })
+  });
+
+  assert.deepEqual(prepared.dueProfiles.map((profile) => profile.channelId), [channelId]);
+  assert.match(saved[0].run.reason, /previously failed.*sending request/i);
 });
 
 test('records automatic publication dates using only the matching channel ID', async (t) => {
