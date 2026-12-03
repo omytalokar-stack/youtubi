@@ -38,6 +38,19 @@ test('withGeminiKey rotates keys and retries 404, 429, and 503 responses', async
   }
 });
 
+test('rotates keys when the SDK returns its status-less retryable HTTP wrapper', async () => {
+  resetGeminiKeyStateForTests();
+  const seenKeys = [];
+  const result = await withGeminiKey(async (key) => {
+    seenKeys.push(key);
+    if (seenKeys.length === 1) throw new Error('Retryable HTTP Error:');
+    return 'recovered';
+  });
+
+  assert.equal(result, 'recovered');
+  assert.deepEqual(seenKeys, ['test-key-one', 'test-key-two']);
+});
+
 test('discovers numbered and listed keys in order, filtering duplicates and placeholders', async (t) => {
   const originalEnvironment = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>

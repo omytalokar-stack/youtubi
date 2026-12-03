@@ -60,13 +60,14 @@ function shouldRetryKey(error) {
   if (isTransportFailure(error)) return true;
   const status = statusCode(error);
   return status === undefined
-    ? isTransportFailure(error) || /quota exhausted|rate limit/i.test(`${error?.message || ''} ${error?.cause?.message || ''}`)
+    ? /retryable http error|quota exhausted|rate limit/i.test(`${error?.message || ''} ${error?.cause?.message || ''}`)
     : modelFallbackStatuses.has(status) || status >= 500;
 }
 
 function shouldBackoff(error) {
   const status = statusCode(error);
-  return status === 429 || status >= 500 || isTransportFailure(error);
+  return status === 429 || status >= 500 || isTransportFailure(error) ||
+    /retryable http error/i.test(error?.message || '');
 }
 
 function redactGeminiSecrets(value) {
@@ -141,10 +142,7 @@ export function resetGeminiKeyStateForTests() {
 export function createGeminiClient(apiKey) {
   return new GoogleGenAI({
     apiKey,
-    httpOptions: {
-      timeout: GEMINI_HTTP_TIMEOUT_MS,
-      retryOptions: { attempts: 1 }
-    }
+    httpOptions: { timeout: GEMINI_HTTP_TIMEOUT_MS }
   });
 }
 
