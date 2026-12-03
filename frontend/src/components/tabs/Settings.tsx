@@ -4,7 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { api } from '../../lib/api';
 import type { OmesAuditLog, OmesVideoHistory } from '../../types';
 
-const WEBHOOK_URL = 'https://youtubi.onrender.com/api/automation/trigger';
+const WEBHOOK_URL = 'https://youtubi-1.onrender.com/api/automation/trigger';
 
 export function Settings() {
   const { channels, channelId, profile, refresh, saveSchedule, setNotice, canInstallPwa, isPwaInstalled, isIosSafari, installPwa } = useApp();
