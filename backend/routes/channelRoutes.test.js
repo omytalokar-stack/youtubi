@@ -295,3 +295,40 @@ test('OMES session unlocks once, authorizes same-origin cookie requests, and blo
     await once(server, 'close');
   }
 });
+
+test('manual OMES failures include the channel and reason in server logs', async (t) => {
+  const originalFindOne = ChannelProfile.findOne;
+  const originalConsoleError = console.error;
+  const previousSecret = process.env.CRON_SECRET;
+  const channelId = `UC${'e'.repeat(22)}`;
+  const loggedErrors = [];
+  process.env.CRON_SECRET = 'omes-run-test-secret';
+  ChannelProfile.findOne = () => ({ lean: async () => null });
+  console.error = (...args) => loggedErrors.push(args);
+  t.after(() => {
+    ChannelProfile.findOne = originalFindOne;
+    console.error = originalConsoleError;
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+  });
+
+  const app = express();
+  app.use('/api', channelRoutes);
+  app.use((error, req, res, next) => res.status(error.status || 500).json({ error: error.message }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/channels/${channelId}/omes/run`, {
+      method: 'POST',
+      headers: { 'x-cron-secret': 'omes-run-test-secret' }
+    });
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).error, `Channel profile not found for ${channelId}.`);
+    assert.equal(loggedErrors.length, 1);
+    assert.equal(loggedErrors[0][0], `Manual OMES run failed for channel ${channelId}:`);
+    assert.equal(loggedErrors[0][1], `Channel profile not found for ${channelId}.`);
+  } finally {
+    server.close();
+    await once(server, 'close');
+  }
+});

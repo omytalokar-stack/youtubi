@@ -196,8 +196,19 @@ router.post('/channels/:channelId/omes/run', requireOmesAccess, async (req, res,
   try {
     const { channelId } = req.params;
     if (!channelIdPattern.test(channelId)) return res.status(400).json({ error: 'Invalid YouTube channel ID.' });
-    res.json({ result: await optimizeAndPublishLatestVideo(channelId) });
-  } catch (error) { next(error); }
+    const result = await optimizeAndPublishLatestVideo(channelId);
+    console.info(`Manual OMES run completed for channel ${channelId}:`, {
+      skipped: Boolean(result.skipped),
+      videoId: result.videoId || null,
+      title: result.title || null,
+      privacyStatus: result.privacyStatus || null,
+      reason: result.reason || null
+    });
+    res.json({ result });
+  } catch (error) {
+    console.error(`Manual OMES run failed for channel ${req.params.channelId}:`, error.message);
+    next(error);
+  }
 });
 
 router.get('/channels/:channelId/omes/history', requireOmesAccess, async (req, res, next) => {

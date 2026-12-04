@@ -19,6 +19,13 @@ export function Settings() {
   const [omesVideos, setOmesVideos] = useState<OmesVideoHistory[]>([]);
   const [omesAudits, setOmesAudits] = useState<OmesAuditLog[]>([]);
   const [omesHistoryLoaded, setOmesHistoryLoaded] = useState(false);
+  const [omesHistoryError, setOmesHistoryError] = useState('');
+  const [omesRunStatus, setOmesRunStatus] = useState<{
+    kind: 'success' | 'skipped' | 'error';
+    message: string;
+    title?: string;
+    videoId?: string;
+  } | null>(null);
   const [loadingOmesHistory, setLoadingOmesHistory] = useState(false);
   const [unlockingOmes, setUnlockingOmes] = useState(false);
   const [lockingOmes, setLockingOmes] = useState(false);
@@ -45,6 +52,8 @@ export function Settings() {
     setOmesVideos([]);
     setOmesAudits([]);
     setOmesHistoryLoaded(false);
+    setOmesHistoryError('');
+    setOmesRunStatus(null);
     if (!channelId) return undefined;
     let active = true;
     api<{ authenticated: boolean }>('/channels/omes/session')
@@ -83,6 +92,7 @@ export function Settings() {
       return;
     }
     setLoadingOmesHistory(true);
+    setOmesHistoryError('');
     try {
       const history = await api<{ videos: OmesVideoHistory[]; auditLogs: OmesAuditLog[] }>(
         `/channels/${encodeURIComponent(channelId)}/omes/history`
@@ -91,7 +101,7 @@ export function Settings() {
       setOmesAudits(history.auditLogs);
       setOmesHistoryLoaded(true);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not load OMES history.');
+      setOmesHistoryError(error instanceof Error ? error.message : 'Could not load OMES history.');
     } finally { setLoadingOmesHistory(false); }
   }
   async function saveOmesSettings(event: FormEvent) {
@@ -150,18 +160,27 @@ export function Settings() {
     }
     if (!window.confirm('OMES will optimize the latest uploaded video and change its YouTube visibility to PUBLIC. Continue?')) return;
     setRunningOmes(true);
+    setOmesRunStatus(null);
     try {
-      const response = await api<{ result: { skipped: boolean; reason?: string; title?: string } }>(
+      const response = await api<{ result: { skipped: boolean; reason?: string; title?: string; videoId?: string } }>(
         `/channels/${encodeURIComponent(channelId)}/omes/run`,
         { method: 'POST' }
       );
-      setNotice(response.result.skipped
-        ? response.result.reason || 'OMES did not change a video.'
-        : 'Latest video metadata optimized and published publicly.');
+      setOmesRunStatus({
+        kind: response.result.skipped ? 'skipped' : 'success',
+        message: response.result.skipped
+          ? response.result.reason || 'OMES did not change a video.'
+          : 'Latest video metadata optimized and published publicly.',
+        title: response.result.title,
+        videoId: response.result.videoId
+      });
       await loadOmesHistory();
       await refresh(false);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not run OMES.');
+      setOmesRunStatus({
+        kind: 'error',
+        message: error instanceof Error ? error.message : 'Could not run OMES.'
+      });
     } finally { setRunningOmes(false); }
   }
   async function copyWebhookUrl() {
@@ -234,6 +253,12 @@ export function Settings() {
             <button type="button" className="button button-secondary" disabled={loadingOmesHistory || !channelId || !omesAuthenticated} onClick={() => void loadOmesHistory()}><RefreshCw size={14} />{loadingOmesHistory ? 'Loading…' : 'Load Video History'}</button>
           </div>
         </form>
+        {omesRunStatus && <div className={`omes-result omes-result-${omesRunStatus.kind}`} role={omesRunStatus.kind === 'error' ? 'alert' : 'status'}>
+          <strong>{omesRunStatus.message}</strong>
+          {omesRunStatus.title && <span>{omesRunStatus.title}</span>}
+          {omesRunStatus.videoId && <a href={`https://www.youtube.com/watch?v=${encodeURIComponent(omesRunStatus.videoId)}`} target="_blank" rel="noreferrer">Open updated video on YouTube</a>}
+        </div>}
+        {omesHistoryError && <p className="omes-history-error" role="alert">{omesHistoryError}</p>}
         {omesHistoryLoaded && <div className="omes-history">
           <h3>Recent channel uploads & OMES changes</h3>
           {omesVideos.length ? <div className="omes-history-scroll"><table className="omes-history-table"><thead><tr><th>Video</th><th>Visibility</th><th>Views</th><th>Latest optimization</th></tr></thead><tbody>
