@@ -465,13 +465,18 @@ Locked narration segments: ${JSON.stringify(segments)}.`;
 }
 
 function validateAnimationResponse(result, storyboard) {
-  if (!result || typeof result !== 'object' || !Array.isArray(result.animations) ||
-      result.animations.length !== storyboard.length) {
+  if (!result || typeof result !== 'object' || !Array.isArray(result.animations)) {
+    throw new TypeError('Canvas animator response must contain an animations array.');
+  }
+  if (result.animations.length !== storyboard.length) {
     throw new TypeError(`Canvas animator must return exactly ${storyboard.length} acts.`);
   }
   return result.animations.map((animation, index) => {
-    if (animation?.actIndex !== index || !validateCanvasAnimationCode(animation.code)) {
-      throw new TypeError(`Canvas animation for act ${index + 1} is invalid or unsafe.`);
+    if (animation?.actIndex !== index) {
+      throw new TypeError(`Canvas animation for act ${index + 1} must have actIndex ${index}.`);
+    }
+    if (!validateCanvasAnimationCode(animation.code)) {
+      throw new TypeError(`Canvas animation for act ${index + 1} failed Canvas code validation.`);
     }
     return animation.code;
   });
@@ -488,19 +493,29 @@ Return only JSON shaped {"animations":[{"actIndex":0,"code":"..."}]} with exactl
 Each code string is the body of (ctx, w, h, t, progress), where progress is clamped from 0.0 to 1.0 using only that act's exact startTime/endTime. Depict that act's exact spokenSegment with large (380-520px on a 540x960 canvas), bold, high-contrast vector characters and props. Do not use generic repeated circles or pause icons. Use smooth motion, save/restore context, and its palette. Canvas background is already #071019; never cover it with opaque full-canvas fillRect overlays and never draw text, captions, labels, or percentage counters. Never use fillRect(0, 0, w, h). Use only Canvas 2D path/shape drawing and Math. No imports, globals, timers, unbounded loops, or external access. Channel context: ${profile.channelTitle || ''}; niche: ${profile.niche || ''}; language: ${profile.language || ''}.
 Locked storyboard with exact segment timing: ${JSON.stringify(storyboard)}`;
   try {
-    const responseText = generateText
-      ? await generateText(prompt)
-      : await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
-        const ai = createGeminiClient(apiKey);
-        const response = await ai.models.generateContent({
-          model, contents: prompt,
-          config: { responseMimeType: 'application/json', temperature: 0.8 }
+    let correctionPrompt = prompt;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const responseText = generateText
+        ? await generateText(correctionPrompt)
+        : await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
+          const ai = createGeminiClient(apiKey);
+          const response = await ai.models.generateContent({
+            model, contents: correctionPrompt,
+            config: { responseMimeType: 'application/json', temperature: 0.8 }
+          });
+          return response.text || '';
         });
-        return response.text || '';
-      });
-    return validateAnimationResponse(parseJson(responseText), storyboard);
+      try {
+        return validateAnimationResponse(parseJson(responseText), storyboard);
+      } catch (error) {
+        if (attempt === 1) throw error;
+        correctionPrompt = `${prompt}
+
+Correction required: Your previous response failed with this exact JSON parsing or validation issue: ${error.message}. Return a complete corrected JSON object with exactly four ordered animations. Ensure each code string passes the Canvas animation requirements.`;
+      }
+    }
   } catch (error) {
-    console.warn('Gemini Canvas animation generation failed; using offline vector illustrations.');
+    console.warn(`Gemini Canvas animation generation failed (${error.message}); using offline vector illustrations.`);
     return storyboard.map((act, index) => buildFallbackVectorCode(act, index));
   }
 }

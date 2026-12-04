@@ -29,7 +29,7 @@ export function validateCanvasAnimationCode(code) {
       /\b(?:while|do)\s*(?:\(|\{)/i.test(code) ||
       /\b(?:fillText|strokeText)\s*\(/i.test(code)) return false;
   const compact = code.replace(/\s+/g, '').toLowerCase();
-  return !/ctx\.(?:fillrect|rect)\(0,0,(?:w|540(?:\.0+)?),(?:h|960(?:\.0+)?)\)/.test(compact);
+  return !/ctx\.fillrect\(0,0,(?:w|540(?:\.0+)?),(?:h|960(?:\.0+)?)\)/.test(compact);
 }
 
 function animationColors(act, index) {

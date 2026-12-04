@@ -52,6 +52,8 @@ test('creates four keyword-specific Canvas fallback acts without opaque overlays
   assert.ok(assets.every((asset) => !/fillText|strokeText|fillRect\s*\(\s*0\s*,\s*0\s*,\s*w\s*,\s*h/i.test(asset.animationCode)));
   assert.equal(validateCanvasAnimationCode("ctx.fillRect(0,0,w,h);"), false);
   assert.equal(validateCanvasAnimationCode("ctx.fillRect(0,0,540,960);"), false);
+  assert.equal(validateCanvasAnimationCode("ctx.fillRect(12,24,80,16);"), true);
+  assert.equal(validateCanvasAnimationCode("ctx.rect(0,0,w,h);"), true);
   assert.equal(validateCanvasAnimationCode("ctx.beginPath();ctx.fillRect['constructor']('return process')();"), false);
   assert.ok(validateCanvasAnimationCode(buildFallbackVectorCode(storyboard[0], 0)));
   assert.match(buildFallbackVectorCode({ spokenSegment: 'The crown of ego falls as pride collapses.' }), /quadraticCurveTo/);

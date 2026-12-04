@@ -357,10 +357,115 @@ test('falls back to keyword-driven vector code when Gemini animation code genera
     visualAction: 'A neural network connects', cameraMotion: 'slow_push_in',
     palette: ['#071019', '#42D9FF', '#FFC857']
   }));
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (message) => warnings.push(message);
+  try {
+    const animations = await generateCanvasAnimations(storyboard, {
+      generateText: async () => { throw new Error('animation timeout'); }
+    });
+    assert.equal(animations.length, 4);
+    assert.ok(animations.every(validateCanvasAnimationCode));
+    assert.ok(animations.every((code) => /arc|ellipse|lineTo/.test(code)));
+    assert.deepEqual(warnings, [
+      'Gemini Canvas animation generation failed (animation timeout); using offline vector illustrations.'
+    ]);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('retries an invalid animation response schema with the exact issue', async () => {
+  const narrationSegments = buildNarrationSegments(scenes.join(' '), scenes, 24);
+  const storyboard = narrationSegments.map((segment, actIndex) => ({
+    ...segment, actIndex, visualAction: 'Draw the scene'
+  }));
+  let calls = 0;
+  let correctionPrompt = '';
   const animations = await generateCanvasAnimations(storyboard, {
-    generateText: async () => { throw new Error('animation timeout'); }
+    generateText: async (prompt) => {
+      calls += 1;
+      if (calls === 1) {
+        return JSON.stringify({ animations: [] });
+      }
+      correctionPrompt = prompt;
+      return JSON.stringify({
+        animations: storyboard.map((_, actIndex) => ({
+          actIndex, code: 'ctx.fillRect(12, 24, 80, 16);'
+        }))
+      });
+    }
   });
+
+  assert.equal(calls, 2);
+  assert.match(correctionPrompt, /Canvas animator must return exactly 4 acts/);
   assert.equal(animations.length, 4);
-  assert.ok(animations.every(validateCanvasAnimationCode));
-  assert.ok(animations.every((code) => /arc|ellipse|lineTo/.test(code)));
+});
+
+test('retries malformed animation JSON with the exact parse issue', async () => {
+  const narrationSegments = buildNarrationSegments(scenes.join(' '), scenes, 24);
+  const storyboard = narrationSegments.map((segment, actIndex) => ({
+    ...segment, actIndex, visualAction: 'Draw the scene'
+  }));
+  const validResponse = JSON.stringify({
+    animations: storyboard.map((_, actIndex) => ({
+      actIndex, code: 'ctx.fillRect(12, 24, 80, 16);'
+    }))
+  });
+  let calls = 0;
+  let correctionPrompt = '';
+  const parseIssue = (() => {
+    try {
+      JSON.parse('not json');
+    } catch (error) {
+      return error.message;
+    }
+  })();
+  const animations = await generateCanvasAnimations(storyboard, {
+    generateText: async (prompt) => {
+      calls += 1;
+      if (calls === 1) return 'not json';
+      correctionPrompt = prompt;
+      return validResponse;
+    }
+  });
+
+  assert.equal(calls, 2);
+  assert.ok(correctionPrompt.includes(parseIssue));
+  assert.equal(animations.length, 4);
+  assert.ok(animations.every((code) => code === 'ctx.fillRect(12, 24, 80, 16);'));
+});
+
+test('retries invalid animation code with the exact validation issue', async () => {
+  const narrationSegments = buildNarrationSegments(scenes.join(' '), scenes, 24);
+  const storyboard = narrationSegments.map((segment, actIndex) => ({
+    ...segment, actIndex, visualAction: 'Draw the scene'
+  }));
+  let calls = 0;
+  let correctionPrompt = '';
+  const animations = await generateCanvasAnimations(storyboard, {
+    generateText: async (prompt) => {
+      calls += 1;
+      if (calls === 1) {
+        return JSON.stringify({
+          animations: storyboard.map((_, actIndex) => ({
+            actIndex, code: actIndex === 0
+              ? 'ctx.fillRect(0, 0, w, h);'
+              : 'ctx.fillRect(12, 24, 80, 16);'
+          }))
+        });
+      }
+      correctionPrompt = prompt;
+      return JSON.stringify({
+        animations: storyboard.map((_, actIndex) => ({
+          actIndex, code: 'ctx.fillRect(12, 24, 80, 16);'
+        }))
+      });
+    }
+  });
+
+  assert.equal(calls, 2);
+  assert.match(correctionPrompt, /Canvas animation for act 1 failed Canvas code validation/);
+  assert.equal(animations.length, 4);
+  assert.ok(animations.every((code) => code === 'ctx.fillRect(12, 24, 80, 16);'));
 });
