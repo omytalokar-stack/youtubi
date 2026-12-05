@@ -7,7 +7,9 @@ import youtubeRoutes from './routes/youtubeRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
 import channelRoutes from './routes/channelRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
+import instagramRoutes from './routes/instagramRoutes.js';
 import { runScheduledTrigger } from './services/queueWorkerService.js';
+import { runInstagramScheduledTrigger } from './services/instagramService.js';
 import { createApiRateLimiter } from './middleware/rateLimiter.js';
 
 const app = express();
@@ -34,6 +36,7 @@ app.use('/api/youtube', youtubeRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api', channelRoutes);
 app.use('/api/automation', automationRoutes);
+app.use('/api/instagram', instagramRoutes);
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
 app.use((error, req, res, next) => {
   console.error(error);
@@ -70,6 +73,9 @@ function startServer() {
     if (mongoose.connection.readyState !== 1) return;
     runScheduledTrigger().catch((error) => {
       console.error('Internal scheduled worker check failed:', error);
+    });
+    runInstagramScheduledTrigger().catch((error) => {
+      console.error('Internal Instagram scheduled worker check failed:', error);
     });
   }, 10 * 1000);
   scheduledWorkerTimer.unref();

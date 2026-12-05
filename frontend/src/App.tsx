@@ -7,10 +7,11 @@ import { ChannelDNA } from './components/tabs/ChannelDNA';
 import { AgentBrain } from './components/tabs/AgentBrain';
 import { GeminiStudio } from './components/tabs/GeminiStudio';
 import { Settings } from './components/tabs/Settings';
+import { InstagramOMES } from './components/tabs/InstagramOMES';
 import { useApp } from './context/AppContext';
 import { api } from './lib/api';
 
-const pages = { analytics: Analytics, dna: ChannelDNA, brain: AgentBrain, studio: GeminiStudio, settings: Settings };
+const pages = { analytics: Analytics, dna: ChannelDNA, brain: AgentBrain, instagram: InstagramOMES, studio: GeminiStudio, settings: Settings };
 
 export default function App() {
   const { channels, channelId, setChannelId, loading, error, notice, setNotice } = useApp();
@@ -30,6 +31,8 @@ export default function App() {
     const error = url.searchParams.get('error');
     const message = url.searchParams.get('message');
     const reason = url.searchParams.get('reason');
+    const instagramError = url.searchParams.get('instagram_error');
+    const instagramConnected = url.searchParams.get('instagram_connected');
     if (error === 'oauth') {
       const detail = reason === 'google-code-expired'
         ? 'Google auth code expired or was already used. Please reconnect the channel and try again.'
@@ -38,6 +41,12 @@ export default function App() {
       url.search = ''; window.history.replaceState({}, '', url);
     } else if (url.searchParams.get('connected') === '1') {
       setNotice(`YouTube connected. ${url.searchParams.get('channelCount') || '0'} channel(s) discovered.`);
+      url.search = ''; window.history.replaceState({}, '', url);
+    } else if (instagramError) {
+      setNotice(`Instagram connection failed: ${instagramError}`);
+      url.search = ''; window.history.replaceState({}, '', url);
+    } else if (instagramConnected === '1') {
+      setNotice(`Instagram connected. ${url.searchParams.get('instagram_account_count') || '0'} Professional account(s) discovered.`);
       url.search = ''; window.history.replaceState({}, '', url);
     }
   }, [setNotice]);
@@ -55,7 +64,7 @@ export default function App() {
     <main className="main-shell">
       <header className="topbar"><div className="breadcrumb"><span>Studio</span><ChevronRight size={14} /><strong>{title}</strong></div><div className="topbar-actions"><div className="topbar-search"><Search size={14} /><span>Search your studio</span><kbd>⌘ K</kbd></div><button className="top-icon" aria-label="Notifications"><Bell size={17} /><i /></button><span className="topbar-divider" /><div className="user-avatar">D</div></div></header>
       <div className="main-content">
-        {loading && channels.length === 0 ? <div className="loading-screen"><LoaderCircle size={22} className="spin" /><span>Waking up your studio…</span></div> : error && channels.length === 0 ? <div className="setup-state"><div className="setup-orb">✳</div><span className="section-kicker">YOUR CREATOR WORKSPACE</span><h1>{databaseUnavailable ? <>Database<br />connection needed<span className="heading-period">.</span></> : <>Let’s get your channel<br />in the room<span className="heading-period">.</span></>}</h1><p>{error}</p>{!databaseUnavailable && <button className="button button-primary" onClick={connect} disabled={connecting}>{connecting ? 'Opening Google…' : 'Connect your YouTube channel'}<ChevronRight size={16} /></button>}<span className="setup-caption">{databaseUnavailable ? 'Your saved channel data is protected; restore the MongoDB connection to continue.' : 'Your channel’s data stays isolated from every other channel.'}</span></div> : channels.length === 0 ? <div className="setup-state"><div className="setup-orb">✳</div><span className="section-kicker">YOUR CREATOR WORKSPACE</span><h1>Let’s get your channel<br />in the room<span className="heading-period">.</span></h1><p>Connect a YouTube channel to build its creative DNA, chat with Dimag, and create your first Short.</p><button className="button button-primary" onClick={connect} disabled={connecting}>{connecting ? 'Opening Google…' : 'Connect your YouTube channel'}<ChevronRight size={16} /></button><span className="setup-caption">Your channel’s data stays isolated from every other channel.</span></div> : <Page key={channelId + activeTab} />}
+        {activeTab === 'instagram' ? <Page key={activeTab} /> : loading && channels.length === 0 ? <div className="loading-screen"><LoaderCircle size={22} className="spin" /><span>Waking up your studio…</span></div> : error && channels.length === 0 ? <div className="setup-state"><div className="setup-orb">✳</div><span className="section-kicker">YOUR CREATOR WORKSPACE</span><h1>{databaseUnavailable ? <>Database<br />connection needed<span className="heading-period">.</span></> : <>Let’s get your channel<br />in the room<span className="heading-period">.</span></>}</h1><p>{error}</p>{!databaseUnavailable && <button className="button button-primary" onClick={connect} disabled={connecting}>{connecting ? 'Opening Google…' : 'Connect your YouTube channel'}<ChevronRight size={16} /></button>}<span className="setup-caption">{databaseUnavailable ? 'Your saved channel data is protected; restore the MongoDB connection to continue.' : 'Your channel’s data stays isolated from every other channel.'}</span></div> : channels.length === 0 ? <div className="setup-state"><div className="setup-orb">✳</div><span className="section-kicker">YOUR CREATOR WORKSPACE</span><h1>Let’s get your channel<br />in the room<span className="heading-period">.</span></h1><p>Connect a YouTube channel to build its creative DNA, chat with Dimag, and create your first Short.</p><button className="button button-primary" onClick={connect} disabled={connecting}>{connecting ? 'Opening Google…' : 'Connect your YouTube channel'}<ChevronRight size={16} /></button><span className="setup-caption">Your channel’s data stays isolated from every other channel.</span></div> : <Page key={channelId + activeTab} />}
       </div>
       <footer className="app-footer"><span>✳ dimag</span><span>Built for thoughtful creators</span><span>{databaseUnavailable ? 'DATABASE UNAVAILABLE' : 'ALL SYSTEMS OPERATIONAL'} <i /></span></footer>
     </main>

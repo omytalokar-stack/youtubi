@@ -1,0 +1,239 @@
+import fs from 'node:fs/promises';
+import express, { Router } from 'express';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import InstagramAccount from '../models/InstagramAccount.js';
+import InstagramReel from '../models/InstagramReel.js';
+import { isAllowedFrontendOrigin } from '../config/cors.js';
+import {
+  createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoPath,
+  optimizeAndPublishInstagramReel, sanitizeInstagramAccount, stageInstagramReel,
+  verifyInstagramOAuthState, MAX_VIDEO_BYTES
+} from '../services/instagramService.js';
+
+const router = Router();
+const publishTimePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const languages = ['Hindi', 'Hinglish', 'Marathi', 'English'];
+const SESSION_COOKIE = 'instagram_omes_session';
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+function sanitizeReel(reel) {
+  const record = typeof reel.toObject === 'function' ? reel.toObject() : reel;
+  const { videoPath, ...safeReel } = record;
+  return safeReel;
+}
+
+function secretsMatch(supplied, expected) {
+  if (typeof supplied !== 'string' || !expected) return false;
+  const suppliedBytes = Buffer.from(supplied);
+  const expectedBytes = Buffer.from(expected);
+  return suppliedBytes.length === expectedBytes.length && timingSafeEqual(suppliedBytes, expectedBytes);
+}
+
+function getCookie(req, name) {
+  const prefix = `${name}=`;
+  const item = (req.get('cookie') || '').split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(prefix));
+  return item ? item.slice(prefix.length) : '';
+}
+
+function createSessionToken(secret, expiresAt) {
+  const payload = String(expiresAt);
+  const signature = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function hasValidSession(req, secret = process.env.CRON_SECRET) {
+  if (!secret) return false;
+  const token = getCookie(req, SESSION_COOKIE);
+  const separator = token.indexOf('.');
+  if (separator <= 0) return false;
+  const payload = token.slice(0, separator);
+  const expiresAt = Number(payload);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+  const expected = Buffer.from(createHmac('sha256', secret).update(payload).digest('base64url'));
+  const supplied = Buffer.from(token.slice(separator + 1));
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+}
+
+function isTrustedFrontendRequest(req) {
+  const origin = req.get('origin');
+  if (origin) return isAllowedFrontendOrigin(origin);
+  return req.get('sec-fetch-site') === 'same-origin';
+}
+
+function setSessionCookie(req, res, token, maxAge) {
+  const secure = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || req.secure;
+  const attributes = [
+    `${SESSION_COOKIE}=${token}`, 'Path=/api/instagram', `Max-Age=${maxAge}`,
+    'HttpOnly', 'SameSite=Lax'
+  ];
+  if (secure) attributes.push('Secure');
+  res.append('Set-Cookie', attributes.join('; '));
+}
+
+function requireInstagramAccess(req, res, next) {
+  const expected = process.env.CRON_SECRET;
+  if (!expected) return res.status(503).json({ error: 'CRON_SECRET is not configured.' });
+  if (secretsMatch(req.get('x-cron-secret'), expected)) return next();
+  if (hasValidSession(req, expected) && isTrustedFrontendRequest(req)) return next();
+  return res.status(401).json({ error: 'Instagram OMES access is not authorized.' });
+}
+
+router.post('/session', (req, res) => {
+  const expected = process.env.CRON_SECRET;
+  if (!expected) return res.status(503).json({ error: 'CRON_SECRET is not configured.' });
+  if (!isAllowedFrontendOrigin(req.get('origin'))) {
+    return res.status(403).json({ error: 'Instagram OMES can only be unlocked from a configured frontend.' });
+  }
+  if (!secretsMatch(req.body?.secret, expected)) {
+    return res.status(401).json({ error: 'Invalid Instagram OMES access secret.' });
+  }
+  const expiresAt = Date.now() + SESSION_TTL_SECONDS * 1000;
+  setSessionCookie(req, res, createSessionToken(expected, expiresAt), SESSION_TTL_SECONDS);
+  res.set('Cache-Control', 'no-store').json({ authenticated: true, expiresAt });
+});
+
+router.get('/session', (req, res) => {
+  res.set('Cache-Control', 'no-store').json({
+    authenticated: hasValidSession(req),
+    expiresInSeconds: SESSION_TTL_SECONDS
+  });
+});
+
+router.delete('/session', (req, res) => {
+  setSessionCookie(req, res, '', 0);
+  res.status(204).end();
+});
+
+router.post('/connect', requireInstagramAccess, (req, res, next) => {
+  try { res.json({ url: createInstagramAuthorizationUrl() }); } catch (error) { next(error); }
+});
+
+router.get('/oauth/callback', async (req, res) => {
+  const target = new URL('/', process.env.PUBLIC_APP_URL || 'http://localhost:5173');
+  try {
+    if (req.query.error) throw new Error(String(req.query.error_description || req.query.error));
+    verifyInstagramOAuthState(req.query.state);
+    const accounts = await connectInstagramAccount(req.query.code);
+    target.searchParams.set('instagram_connected', '1');
+    target.searchParams.set('instagram_account_count', String(accounts.length));
+  } catch (error) {
+    target.searchParams.set('instagram_error', error.message || 'Instagram authorization failed.');
+  }
+  res.redirect(target.toString());
+});
+
+router.get('/accounts', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const accounts = await InstagramAccount.find({}).sort({ createdAt: 1 }).lean();
+    res.set('Cache-Control', 'no-store').json({ accounts: accounts.map(sanitizeInstagramAccount) });
+  } catch (error) { next(error); }
+});
+
+router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const input = req.body;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return res.status(400).json({ error: 'Instagram account settings are required.' });
+    }
+    const allowed = ['niche', 'language', 'toneAndStyle', 'fixedFooter', 'coreHashtags', 'scheduleTimesIst', 'enabled'];
+    const keys = Object.keys(input);
+    if (!keys.length || keys.some((key) => !allowed.includes(key))) {
+      return res.status(400).json({ error: 'Only Instagram algorithm DNA and schedule settings can be updated.' });
+    }
+    if (input.language !== undefined && !languages.includes(input.language)) {
+      return res.status(400).json({ error: 'Unsupported Instagram caption language.' });
+    }
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled must be a boolean.' });
+    }
+    if (input.scheduleTimesIst !== undefined &&
+        (!Array.isArray(input.scheduleTimesIst) || input.scheduleTimesIst.some((time) =>
+          typeof time !== 'string' || !publishTimePattern.test(time)))) {
+      return res.status(400).json({ error: 'scheduleTimesIst must contain valid HH:MM times.' });
+    }
+    if (input.coreHashtags !== undefined &&
+        (!Array.isArray(input.coreHashtags) || input.coreHashtags.some((tag) => typeof tag !== 'string'))) {
+      return res.status(400).json({ error: 'coreHashtags must be an array of strings.' });
+    }
+    const update = {};
+    for (const field of ['niche', 'language', 'toneAndStyle', 'fixedFooter', 'enabled']) {
+      if (input[field] !== undefined) update[field] = input[field];
+    }
+    if (input.coreHashtags !== undefined) update.coreHashtags = input.coreHashtags
+      .map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 20);
+    if (input.scheduleTimesIst !== undefined) update.scheduleTimesIst = [...new Set(input.scheduleTimesIst)];
+    const account = await InstagramAccount.findOneAndUpdate(
+      { instagramAccountId: req.params.accountId },
+      { $set: update },
+      { new: true, runValidators: true }
+    ).lean();
+    if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+    res.json({ account: sanitizeInstagramAccount(account) });
+  } catch (error) { next(error); }
+});
+
+router.get('/reels', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const filter = {};
+    if (req.query.accountId) {
+      const account = await InstagramAccount.findOne({ instagramAccountId: req.query.accountId }).select('_id').lean();
+      if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+      filter.accountId = account._id;
+    }
+    const reels = await InstagramReel.find(filter).select('-videoPath').sort({ createdAt: -1 }).limit(50).lean();
+    res.set('Cache-Control', 'no-store').json({ reels });
+  } catch (error) { next(error); }
+});
+
+router.post('/stage', requireInstagramAccess, express.raw({ type: ['video/mp4', 'application/octet-stream'], limit: '500mb' }), async (req, res, next) => {
+  try {
+    const isVideoUpload = Buffer.isBuffer(req.body);
+    const accountId = isVideoUpload ? req.get('x-instagram-account-id') : req.body?.accountId;
+    if (!accountId || typeof accountId !== 'string') {
+      return res.status(400).json({ error: 'accountId is required to stage a Reel.' });
+    }
+    if (isVideoUpload && !req.is('video/mp4') && !req.is('application/octet-stream')) {
+      return res.status(415).json({ error: 'Upload the raw MP4 file with video/mp4 content type.' });
+    }
+    if (isVideoUpload && req.body.length > MAX_VIDEO_BYTES) {
+      return res.status(413).json({ error: 'Reel video must be smaller than 500 MB.' });
+    }
+    if (!isVideoUpload && req.body?.videoUrl === undefined) {
+      return res.status(400).json({ error: 'Provide an MP4 upload or HTTPS videoUrl; captions are not required.' });
+    }
+    const reel = await stageInstagramReel({
+      accountId,
+      fileBuffer: isVideoUpload ? req.body : undefined,
+      filename: isVideoUpload ? decodeURIComponent(req.get('x-file-name') || 'reel.mp4') : undefined,
+      videoUrl: isVideoUpload ? undefined : req.body.videoUrl
+    });
+    res.status(201).json({ reel: sanitizeReel(reel) });
+  } catch (error) { next(error); }
+});
+
+router.get('/staged/:reelId', async (req, res, next) => {
+  try {
+    const videoPath = await getStagedVideoPath(req.params.reelId);
+    if (!videoPath) return res.status(404).end();
+    res.set({ 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
+    res.sendFile(videoPath, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  } catch (error) { next(error); }
+});
+
+router.post('/optimize-publish/:id', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const result = await optimizeAndPublishInstagramReel(req.params.id);
+    res.json({ result: { ...result, reel: sanitizeReel(result.reel) } });
+  } catch (error) { next(error); }
+});
+
+router.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = error.status || (req.path === '/stage' ? 400 : 500);
+  res.status(status).json({ error: error.message || 'Instagram request failed.' });
+});
+
+export default router;

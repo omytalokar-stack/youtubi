@@ -1,0 +1,324 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import InstagramAccount from '../models/InstagramAccount.js';
+import InstagramReel from '../models/InstagramReel.js';
+import { decryptToken, encryptToken, signOAuthState, verifyOAuthState } from './cryptoService.js';
+import { generateInstagramPackage } from './instagramOptimizer.js';
+
+const GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION || 'v24.0';
+const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
+const STAGING_DIRECTORY = path.resolve(process.cwd(), 'staged-reels');
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+const POLL_INTERVAL_MS = 5000;
+const MAX_POLL_ATTEMPTS = 120;
+const OAUTH_SCOPES = ['instagram_basic', 'instagram_content_publish', 'pages_show_list', 'pages_read_engagement'];
+
+function getOAuthConfig() {
+  const appId = process.env.INSTAGRAM_APP_ID;
+  const appSecret = process.env.INSTAGRAM_APP_SECRET;
+  const redirectUri = process.env.INSTAGRAM_REDIRECT_URI ||
+    (process.env.PUBLIC_API_URL ? `${process.env.PUBLIC_API_URL.replace(/\/$/, '')}/api/instagram/oauth/callback` : '');
+  if (!appId || !appSecret || !redirectUri) {
+    throw new Error('Configure INSTAGRAM_APP_ID, INSTAGRAM_APP_SECRET, and INSTAGRAM_REDIRECT_URI (or PUBLIC_API_URL).');
+  }
+  return { appId, appSecret, redirectUri };
+}
+
+export function createInstagramAuthorizationUrl() {
+  const { appId, redirectUri } = getOAuthConfig();
+  const state = signOAuthState({ purpose: 'instagram-connect' });
+  const url = new URL(`https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`);
+  url.searchParams.set('client_id', appId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('scope', OAUTH_SCOPES.join(','));
+  url.searchParams.set('state', state);
+  return url.toString();
+}
+
+async function graphRequest(endpoint, { method = 'GET', accessToken, params = {} } = {}, fetchImpl = fetch) {
+  const url = new URL(`${GRAPH_BASE}/${endpoint.replace(/^\//, '')}`);
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (method === 'GET') url.searchParams.set(key, String(value));
+    else body.set(key, String(value));
+  }
+  if (accessToken) {
+    if (method === 'GET') url.searchParams.set('access_token', accessToken);
+    else body.set('access_token', accessToken);
+  }
+  const response = await fetchImpl(url, {
+    method,
+    ...(method === 'GET' ? {} : { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.error) {
+    throw new Error(result.error?.message || `Instagram Graph API request failed (${response.status}).`);
+  }
+  return result;
+}
+
+export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) {
+  const { appId, appSecret, redirectUri } = getOAuthConfig();
+  if (!code || typeof code !== 'string') throw new Error('Instagram OAuth code is missing.');
+  const shortToken = await graphRequest('oauth/access_token', {
+    params: { client_id: appId, client_secret: appSecret, redirect_uri: redirectUri, code }
+  }, fetchImpl);
+  const longToken = await graphRequest('oauth/access_token', {
+    params: {
+      grant_type: 'fb_exchange_token', client_id: appId, client_secret: appSecret,
+      fb_exchange_token: shortToken.access_token
+    }
+  }, fetchImpl);
+  const pageList = await graphRequest('me/accounts', {
+    accessToken: longToken.access_token,
+    params: { fields: 'id,name,access_token,instagram_business_account{id,username}' }
+  }, fetchImpl);
+  const professionalAccounts = (pageList.data || [])
+    .filter((page) => page.instagram_business_account?.id && page.access_token);
+  if (!professionalAccounts.length) {
+    throw new Error('No Instagram Professional account is linked to the authorized Facebook Page.');
+  }
+  for (const page of professionalAccounts) {
+    const token = encryptToken(page.access_token);
+    await InstagramAccount.findOneAndUpdate(
+      { instagramAccountId: page.instagram_business_account.id },
+      {
+        $set: {
+          instagramAccountId: page.instagram_business_account.id,
+          pageId: page.id,
+          username: page.instagram_business_account.username || page.name,
+          accessToken: { ciphertext: token.refreshToken, iv: token.iv, authTag: token.authTag }
+        },
+        $setOnInsert: { enabled: false }
+      },
+      { upsert: true, new: true, runValidators: true }
+    );
+  }
+  return professionalAccounts.map((page) => ({
+    instagramAccountId: page.instagram_business_account.id,
+    username: page.instagram_business_account.username || page.name
+  }));
+}
+
+export function sanitizeInstagramAccount(account) {
+  const { accessToken, pageId, ...safeAccount } = account;
+  return safeAccount;
+}
+
+function getStagedPublicUrl(reelId) {
+  const baseUrl = process.env.PUBLIC_API_URL;
+  if (!baseUrl) throw new Error('PUBLIC_API_URL must be configured so Instagram can fetch staged video files.');
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(parsed.hostname)) {
+    throw new Error('PUBLIC_API_URL must use HTTPS so Instagram can fetch staged video files.');
+  }
+  return new URL(`/api/instagram/staged/${reelId}`, parsed.origin).toString();
+}
+
+export async function stageInstagramReel({ accountId, fileBuffer, filename, videoUrl }) {
+  if (!await InstagramAccount.exists({ instagramAccountId: accountId })) {
+    throw new Error('Connected Instagram account not found.');
+  }
+  if (videoUrl !== undefined) {
+    let parsed;
+    try { parsed = new URL(videoUrl); } catch { throw new Error('videoUrl must be a valid HTTPS URL.'); }
+    if (parsed.protocol !== 'https:') throw new Error('videoUrl must use HTTPS.');
+    const reel = await InstagramReel.create({
+      accountId: (await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean())._id,
+      videoUrl: parsed.toString(),
+      sourceUrl: parsed.toString(),
+      filename: path.basename(parsed.pathname) || 'remote-reel.mp4',
+      videoMetadata: { sourceType: 'remote-url' }
+    });
+    return reel;
+  }
+  if (!Buffer.isBuffer(fileBuffer) || !fileBuffer.length) throw new Error('Upload a non-empty MP4 or provide an HTTPS videoUrl.');
+  if (fileBuffer.length > MAX_VIDEO_BYTES) throw new Error('Reel video must be smaller than 500 MB.');
+  const safeFilename = path.basename(String(filename || 'reel.mp4')).replace(/[^\w.-]/g, '_');
+  if (!/\.mp4$/i.test(safeFilename)) throw new Error('Only MP4 Reel uploads are supported.');
+  await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
+  const reelId = randomUUID();
+  const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
+  await fs.writeFile(videoPath, fileBuffer, { flag: 'wx' });
+  try {
+    const account = await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean();
+    const reel = await InstagramReel.create({
+      _id: reelId, accountId: account._id, videoPath, videoUrl: getStagedPublicUrl(reelId),
+      filename: safeFilename,
+      videoMetadata: { fileSizeBytes: fileBuffer.length, sourceType: 'upload' }
+    });
+    return reel;
+  } catch (error) {
+    await fs.rm(videoPath, { force: true });
+    throw error;
+  }
+}
+
+export async function getStagedVideoPath(reelId) {
+  if (!/^[\da-f-]{36}$/i.test(reelId)) return null;
+  const reel = await InstagramReel.findOne({ _id: reelId, status: { $in: ['staged', 'optimizing', 'publishing'] } })
+    .select('videoPath').lean();
+  return reel?.videoPath || null;
+}
+
+function decryptInstagramAccessToken(account) {
+  return decryptToken({
+    refreshToken: account.accessToken.ciphertext,
+    iv: account.accessToken.iv,
+    authTag: account.accessToken.authTag
+  });
+}
+
+async function publishGraphReel({ account, reel, algorithmPackage, fetchImpl, sleep, maxPollAttempts }) {
+  const accessToken = decryptInstagramAccessToken(account);
+  const created = await graphRequest(`${account.instagramAccountId}/media`, {
+    method: 'POST',
+    accessToken,
+    params: {
+      media_type: 'REELS',
+      video_url: reel.videoUrl,
+      caption: algorithmPackage.caption
+    }
+  }, fetchImpl);
+  if (!created.id) throw new Error('Instagram did not return a Reel media container ID.');
+
+  let finished = false;
+  for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
+    const status = await graphRequest(created.id, {
+      accessToken, params: { fields: 'status_code' }
+    }, fetchImpl);
+    if (status.status_code === 'FINISHED') {
+      finished = true;
+      break;
+    }
+    if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
+      throw new Error(`Instagram Reel container processing ended with ${status.status_code}.`);
+    }
+    await sleep(POLL_INTERVAL_MS);
+  }
+  if (!finished) throw new Error('Instagram Reel container did not finish processing before the timeout.');
+
+  const published = await graphRequest(`${account.instagramAccountId}/media_publish`, {
+    method: 'POST', accessToken, params: { creation_id: created.id }
+  }, fetchImpl);
+  if (!published.id) throw new Error('Instagram did not return a published Reel ID.');
+  const details = await graphRequest(published.id, {
+    accessToken, params: { fields: 'permalink' }
+  }, fetchImpl);
+  return { mediaId: published.id, permalink: details.permalink || '' };
+}
+
+export async function optimizeAndPublishInstagramReel(reelId, {
+  generatePackage = generateInstagramPackage,
+  fetchImpl = fetch,
+  sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  maxPollAttempts = MAX_POLL_ATTEMPTS
+} = {}) {
+  const reel = await InstagramReel.findOneAndUpdate(
+    { _id: reelId, status: 'staged' },
+    { $set: { status: 'optimizing', error: '' } },
+    { new: true }
+  );
+  if (!reel) throw new Error('Staged Reel was not found or is already being processed.');
+  let account;
+  try {
+    account = await InstagramAccount.findById(reel.accountId);
+    if (!account) throw new Error('Connected Instagram account not found for this staged Reel.');
+    const algorithmPackage = await generatePackage({
+      filename: reel.filename, account, videoMetadata: reel.videoMetadata
+    });
+    reel.algorithmPackage = algorithmPackage;
+    reel.status = 'publishing';
+    await reel.save();
+    const publication = await publishGraphReel({
+      account, reel, algorithmPackage, fetchImpl, sleep, maxPollAttempts
+    });
+    reel.status = 'published';
+    reel.publishedUrl = publication.permalink;
+    reel.publishedAt = new Date();
+    await reel.save();
+    console.info('Instagram Reel published:', {
+      reelId: String(reel._id),
+      instagramAccountId: account.instagramAccountId,
+      publishedUrl: reel.publishedUrl,
+      algorithmBreakdown: {
+        hook: algorithmPackage.hook,
+        hashtags: algorithmPackage.hashtags,
+        altText: algorithmPackage.altText,
+        firstComment: algorithmPackage.firstComment,
+        bestPostingWindow: algorithmPackage.bestPostingWindow
+      }
+    });
+    return { reel, mediaId: publication.mediaId, publishedUrl: reel.publishedUrl };
+  } catch (error) {
+    reel.status = 'failed';
+    reel.error = error.message;
+    await reel.save();
+    throw error;
+  } finally {
+    if (reel.videoPath) {
+      await fs.rm(reel.videoPath, { force: true });
+      reel.videoPath = '';
+      await reel.save();
+    }
+  }
+}
+
+export function verifyInstagramOAuthState(state) {
+  const payload = verifyOAuthState(state);
+  if (payload.purpose !== 'instagram-connect') throw new Error('Unexpected OAuth state purpose.');
+  return payload;
+}
+
+export function istSchedule(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(date);
+  const value = (type) => parts.find((part) => part.type === type)?.value;
+  return { date: `${value('year')}-${value('month')}-${value('day')}`, time: `${value('hour')}:${value('minute')}` };
+}
+
+export async function runInstagramScheduledTrigger({ now = new Date(), publish = optimizeAndPublishInstagramReel } = {}) {
+  const schedule = istSchedule(now);
+  const accounts = await InstagramAccount.find({
+    enabled: true, scheduleTimesIst: { $elemMatch: { $lte: schedule.time } },
+    $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
+  }).select('_id scheduleTimesIst lastScheduledDateIst lastScheduledTimeIst').lean();
+  const results = [];
+  for (const account of accounts) {
+    const lastScheduledTime = account.lastScheduledDateIst === schedule.date
+      ? account.lastScheduledTimeIst
+      : '';
+    const scheduledTime = [...(account.scheduleTimesIst || [])].sort()
+      .find((time) => time <= schedule.time && (!lastScheduledTime || time > lastScheduledTime));
+    if (!scheduledTime) continue;
+    const claimed = await InstagramAccount.findOneAndUpdate(
+      {
+        _id: account._id,
+        $nor: [{ lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }],
+        $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
+      },
+      { $set: { schedulerLeaseExpiresAt: new Date(now.getTime() + 15 * 60 * 1000) } },
+      { new: true }
+    );
+    if (!claimed) continue;
+    try {
+      const reel = await InstagramReel.findOne({ accountId: account._id, status: 'staged' })
+        .sort({ createdAt: 1 }).select('_id').lean();
+      if (reel) results.push(await publish(String(reel._id)));
+      await InstagramAccount.updateOne({ _id: account._id }, {
+        $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
+        $unset: { schedulerLeaseExpiresAt: 1 }
+      });
+    } catch (error) {
+      await InstagramAccount.updateOne({ _id: account._id }, { $unset: { schedulerLeaseExpiresAt: 1 } });
+      console.error(`Scheduled Instagram Reel publish failed for account ${account._id}:`, error.message);
+    }
+  }
+  return { results };
+}
+
+export { MAX_VIDEO_BYTES, STAGING_DIRECTORY };
