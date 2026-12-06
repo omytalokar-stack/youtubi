@@ -175,11 +175,14 @@ function getStagedPublicUrl(reelId) {
   return new URL(`/api/instagram/staged/${reelId}`, parsed.origin).toString();
 }
 
-async function normalizeInstagramReelAudio(sourcePath, outputPath) {
+async function normalizeInstagramReel(sourcePath, outputPath) {
   await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', sourcePath,
     '-map', '0:v:0', '-map', '0:a:0?',
-    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '2',
+    '-vf', 'scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+    '-profile:v', 'high', '-level', '4.0',
+    '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '2',
     '-use_editlist', '0', '-movflags', '+faststart', outputPath
   ], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
 }
@@ -211,7 +214,7 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
   const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
   try {
     await fs.writeFile(sourcePath, fileBuffer, { flag: 'wx' });
-    await normalizeInstagramReelAudio(sourcePath, videoPath);
+    await normalizeInstagramReel(sourcePath, videoPath);
     await fs.rm(sourcePath, { force: true });
     const account = await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean();
     const reel = await InstagramReel.create({

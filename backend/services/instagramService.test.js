@@ -164,11 +164,12 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   });
   const { stdout } = await execFileAsync(ffprobePath, [
     '-v', 'error',
-    '-show_entries', 'stream=codec_type,codec_name,bit_rate,sample_rate,channels',
+    '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,bit_rate,sample_rate,channels',
     '-of', 'json',
     created.videoPath
   ], { timeout: 30000, maxBuffer: 1024 * 1024 });
   const streams = JSON.parse(stdout).streams;
+  const videoStream = streams.find((stream) => stream.codec_type === 'video');
   const audioStream = streams.find((stream) => stream.codec_type === 'audio');
 
   assert.equal(reel.status, 'staged');
@@ -177,6 +178,11 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   assert.match(created.videoUrl, /^https:\/\/api\.example\.test\/api\/instagram\/staged\//);
   assert.equal(new URL(created.videoUrl).pathname.endsWith(`/${created._id}`), true);
   assert.equal(created.videoPath, path.resolve('staged-reels', `${reel._id}.mp4`));
+  assert.equal(videoStream.codec_name, 'h264');
+  assert.equal(videoStream.width, 720);
+  assert.equal(videoStream.height, 1280);
+  assert.equal(videoStream.pix_fmt, 'yuv420p');
+  assert.equal(videoStream.avg_frame_rate, '30/1');
   assert.equal(audioStream.codec_name, 'aac');
   assert.equal(audioStream.sample_rate, '48000');
   assert.ok(Number(audioStream.bit_rate) <= 128000);
