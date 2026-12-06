@@ -56,12 +56,28 @@ function isTransportFailure(error) {
   return /exception\s+sending request|fetch failed|econnreset|etimedout|eai_again|enotfound|econnrefused|econnaborted|ehostunreach|epipe|socket hang up|und_err_(?:connect|headers|body)_timeout|aborterror|tls|dns|timed?\s*out|network error/.test(details);
 }
 
+function isFailedPrecondition(error) {
+  const details = [
+    error?.code,
+    error?.message,
+    error?.cause?.code,
+    error?.cause?.message,
+    error?.response?.data?.error?.status,
+    error?.response?.data?.error?.message
+  ].filter(Boolean).join(' ');
+  return statusCode(error) === 400 && /FAILED_PRECONDITION/i.test(details);
+}
+
 function shouldRetryKey(error) {
   if (isTransportFailure(error)) return true;
   const status = statusCode(error);
-  return status === undefined
+  return isFailedPrecondition(error) || (status === undefined
     ? /retryable http error|quota exhausted|rate limit/i.test(`${error?.message || ''} ${error?.cause?.message || ''}`)
-    : modelFallbackStatuses.has(status) || status >= 500;
+    : modelFallbackStatuses.has(status) || status >= 500);
+}
+
+function shouldRetryModel(error) {
+  return !isFailedPrecondition(error) && shouldRetryKey(error);
 }
 
 function shouldBackoff(error) {
@@ -129,7 +145,7 @@ function selectAvailableKey(keys) {
 
 function putKeyOnCooldown(apiKey, error) {
   const status = statusCode(error);
-  if ([401, 403, 429].includes(status)) {
+  if ([401, 403, 429].includes(status) || isFailedPrecondition(error)) {
     keyCooldownUntil.set(apiKey, Date.now() + keyCooldownMs);
   }
 }
@@ -185,7 +201,7 @@ export async function withGeminiModels(models, operation) {
     } catch (error) {
       lastError = error;
       const status = statusCode(error);
-      if (!shouldRetryKey(error) || index + 1 === models.length) {
+      if (!shouldRetryModel(error) || index + 1 === models.length) {
         logGeminiRequestError('Gemini model and key failover exhausted', error);
         throw sanitizeGeminiError(error);
       }
