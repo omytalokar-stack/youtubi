@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
@@ -11,10 +13,12 @@ import { generateInstagramPackage } from './instagramOptimizer.js';
 const GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION || 'v24.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
 const STAGING_DIRECTORY = path.resolve(process.cwd(), 'staged-reels');
+const GRIDFS_BUCKET_NAME = 'instagramReelVideos';
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 120;
 const FFMPEG_TIMEOUT_MS = 480000;
+const MISSING_STAGED_UPLOAD_ERROR = 'Staged Reel file is missing after a service restart. Restage the video before publishing.';
 const execFileAsync = promisify(execFile);
 const OAUTH_SCOPES = [
   'pages_show_list',
@@ -175,6 +179,11 @@ function getStagedPublicUrl(reelId) {
   return new URL(`/api/instagram/staged/${reelId}`, parsed.origin).toString();
 }
 
+function getInstagramVideoBucket() {
+  if (!mongoose.connection.db) throw new Error('MongoDB must be connected to store staged Instagram Reels.');
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: GRIDFS_BUCKET_NAME });
+}
+
 async function normalizeInstagramReel(sourcePath, outputPath) {
   await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
@@ -188,7 +197,9 @@ async function normalizeInstagramReel(sourcePath, outputPath) {
   ], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
 }
 
-export async function stageInstagramReel({ accountId, fileBuffer, filename, videoUrl }) {
+export async function stageInstagramReel({
+  accountId, fileBuffer, filename, videoUrl
+}, { createVideoBucket = getInstagramVideoBucket } = {}) {
   if (!await InstagramAccount.exists({ instagramAccountId: accountId })) {
     throw new Error('Connected Instagram account not found.');
   }
@@ -211,20 +222,44 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
   if (!/\.mp4$/i.test(safeFilename)) throw new Error('Only MP4 Reel uploads are supported.');
   await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
   const reelId = new mongoose.Types.ObjectId().toString();
+  const videoStorageId = new mongoose.Types.ObjectId(reelId);
   const sourcePath = path.join(STAGING_DIRECTORY, `${reelId}.source.mp4`);
   const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
+  let videoBucket;
+  let uploadStream;
+  let videoStored = false;
   try {
     await fs.writeFile(sourcePath, fileBuffer, { flag: 'wx' });
     await normalizeInstagramReel(sourcePath, videoPath);
     await fs.rm(sourcePath, { force: true });
+    videoBucket = createVideoBucket();
+    uploadStream = videoBucket.openUploadStreamWithId(videoStorageId, `${reelId}.mp4`, {
+      contentType: 'video/mp4'
+    });
+    await pipeline(createReadStream(videoPath), uploadStream);
+    videoStored = true;
     const account = await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean();
     const reel = await InstagramReel.create({
-      _id: reelId, accountId: account._id, videoPath, videoUrl: getStagedPublicUrl(reelId),
+      _id: reelId, accountId: account._id, videoPath, videoStorageId, videoUrl: getStagedPublicUrl(reelId),
       filename: safeFilename,
       videoMetadata: { fileSizeBytes: fileBuffer.length, sourceType: 'upload' }
     });
     return reel;
   } catch (error) {
+    if (uploadStream && !videoStored) {
+      try {
+        await uploadStream.abort();
+      } catch (cleanupError) {
+        console.error('Instagram Reel GridFS upload cleanup failed:', cleanupError.message);
+      }
+    }
+    if (videoStored) {
+      try {
+        await videoBucket.delete(videoStorageId);
+      } catch (cleanupError) {
+        console.error('Instagram Reel GridFS cleanup failed:', cleanupError.message);
+      }
+    }
     await Promise.all([
       fs.rm(sourcePath, { force: true }),
       fs.rm(videoPath, { force: true })
@@ -233,11 +268,35 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
   }
 }
 
-export async function getStagedVideoPath(reelId) {
+export async function getStagedVideoSource(reelId, { createVideoBucket = getInstagramVideoBucket } = {}) {
   if (!/^[\da-f]{24}$/i.test(reelId)) return null;
   const reel = await InstagramReel.findOne({ _id: reelId, status: { $in: ['staged', 'optimizing', 'publishing'] } })
-    .select('videoPath').lean();
-  return reel?.videoPath || null;
+    .select('videoPath videoStorageId').lean();
+  if (!reel) return null;
+  if (reel.videoPath) {
+    try {
+      const stats = await fs.stat(reel.videoPath);
+      if (stats.isFile()) {
+        return {
+          size: stats.size,
+          createReadStream: (start, end) => createReadStream(reel.videoPath, { start, end })
+        };
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (!reel.videoStorageId) return null;
+  const bucket = createVideoBucket();
+  const storedVideo = await bucket.find({ _id: reel.videoStorageId }).next();
+  if (!storedVideo) return null;
+  return {
+    size: storedVideo.length,
+    createReadStream: (start, end) => bucket.openDownloadStream(storedVideo._id, {
+      start,
+      end: end + 1
+    })
+  };
 }
 
 function decryptInstagramAccessToken(account) {
@@ -310,6 +369,16 @@ export async function optimizeAndPublishInstagramReel(reelId, {
   try {
     account = await InstagramAccount.findById(reel.accountId);
     if (!account) throw new Error('Connected Instagram account not found for this staged Reel.');
+    if (reel.videoMetadata?.sourceType === 'upload' && !reel.videoStorageId) {
+      try {
+        await fs.access(reel.videoPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') {
+          throw new Error(MISSING_STAGED_UPLOAD_ERROR);
+        }
+        throw error;
+      }
+    }
     const algorithmPackage = await generatePackage({
       filename: reel.filename, account, videoMetadata: reel.videoMetadata
     });
@@ -346,11 +415,25 @@ export async function optimizeAndPublishInstagramReel(reelId, {
     await reel.save();
     throw error;
   } finally {
+    let cleanupChanged = false;
     if (reel.videoPath) {
       await fs.rm(reel.videoPath, { force: true });
       reel.videoPath = '';
-      await reel.save();
+      cleanupChanged = true;
     }
+    if (reel.videoStorageId) {
+      try {
+        await getInstagramVideoBucket().delete(reel.videoStorageId);
+        reel.videoStorageId = null;
+        cleanupChanged = true;
+      } catch (error) {
+        console.error('Instagram Reel GridFS cleanup failed:', {
+          reelId: String(reel._id),
+          error: error.message
+        });
+      }
+    }
+    if (cleanupChanged) await reel.save();
   }
 }
 
@@ -367,6 +450,34 @@ export function istSchedule(date = new Date()) {
   }).formatToParts(date);
   const value = (type) => parts.find((part) => part.type === type)?.value;
   return { date: `${value('year')}-${value('month')}-${value('day')}`, time: `${value('hour')}:${value('minute')}` };
+}
+
+async function findNextPublishableStagedReel(accountId) {
+  while (true) {
+    const reel = await InstagramReel.findOne({ accountId, status: 'staged' })
+      .sort({ createdAt: 1 }).select('_id videoPath videoStorageId videoMetadata').lean();
+    if (!reel) return null;
+    if (reel.videoMetadata?.sourceType !== 'upload' || reel.videoStorageId) return reel;
+    try {
+      await fs.access(reel.videoPath);
+      return reel;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+
+    const failedReel = await InstagramReel.findOneAndUpdate(
+      { _id: reel._id, status: 'staged' },
+      { $set: { status: 'failed', error: MISSING_STAGED_UPLOAD_ERROR } },
+      { new: true }
+    );
+    if (failedReel) {
+      console.warn('Skipping staged Instagram Reel with missing local/GridFS media:', {
+        reelId: String(reel._id),
+        accountId: String(accountId),
+        error: MISSING_STAGED_UPLOAD_ERROR
+      });
+    }
+  }
 }
 
 export async function runInstagramScheduledTrigger({ now = new Date(), publish = optimizeAndPublishInstagramReel } = {}) {
@@ -394,8 +505,7 @@ export async function runInstagramScheduledTrigger({ now = new Date(), publish =
     );
     if (!claimed) continue;
     try {
-      const reel = await InstagramReel.findOne({ accountId: account._id, status: 'staged' })
-        .sort({ createdAt: 1 }).select('_id').lean();
+      const reel = await findNextPublishableStagedReel(account._id);
       if (reel) results.push(await publish(String(reel._id)));
       await InstagramAccount.updateOne({ _id: account._id }, {
         $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },

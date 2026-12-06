@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { Readable, Writable } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +12,7 @@ import InstagramReel from '../models/InstagramReel.js';
 import { encryptToken } from './cryptoService.js';
 import {
   connectInstagramAccount, createInstagramAuthorizationUrl, istSchedule,
-  optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel
+  getStagedVideoSource, optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel
 } from './instagramService.js';
 
 const execFileAsync = promisify(execFile);
@@ -139,6 +140,14 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
       ? path.join(path.dirname(process.env.FFMPEG_PATH), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
       : 'ffprobe');
   process.env.PUBLIC_API_URL = 'https://api.example.test';
+  let uploadedStorageId;
+  const videoBucket = {
+    openUploadStreamWithId(id) {
+      uploadedStorageId = id;
+      return new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    },
+    async delete() {}
+  };
   InstagramAccount.exists = async () => true;
   InstagramAccount.findOne = () => fakeQuery({ _id: new mongoose.Types.ObjectId() });
   let created;
@@ -161,7 +170,7 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
     accountId: 'ig-account-id',
     fileBuffer: await fs.readFile(sourcePath),
     filename: 'raw devotional reel.mp4'
-  });
+  }, { createVideoBucket: () => videoBucket });
   const { stdout } = await execFileAsync(ffprobePath, [
     '-v', 'error',
     '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,bit_rate,sample_rate,channels',
@@ -178,6 +187,8 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   assert.match(created.videoUrl, /^https:\/\/api\.example\.test\/api\/instagram\/staged\//);
   assert.equal(new URL(created.videoUrl).pathname.endsWith(`/${created._id}`), true);
   assert.equal(created.videoPath, path.resolve('staged-reels', `${reel._id}.mp4`));
+  assert.ok(created.videoStorageId instanceof mongoose.Types.ObjectId);
+  assert.equal(String(uploadedStorageId), String(created.videoStorageId));
   assert.equal(videoStream.codec_name, 'h264');
   assert.equal(videoStream.width, 720);
   assert.equal(videoStream.height, 1280);
@@ -189,6 +200,67 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   assert.equal('caption' in created, false);
   assert.equal('title' in created, false);
   assert.ok((await fs.stat(created.videoPath)).size > 0);
+});
+
+test('reads a GridFS-backed staged Reel when its local Render file is missing', async (t) => {
+  const originalFindOne = InstagramReel.findOne;
+  const storageId = new mongoose.Types.ObjectId();
+  const bytes = Buffer.from('video');
+  const videoBucket = {
+    find(filter) {
+      assert.equal(String(filter._id), String(storageId));
+      return { next: async () => ({ _id: storageId, length: bytes.length }) };
+    },
+
+    openDownloadStream(id, options) {
+      assert.equal(String(id), String(storageId));
+      return Readable.from([bytes.subarray(options.start, options.end)]);
+    }
+  };
+  InstagramReel.findOne = () => fakeQuery({
+    videoPath: path.join(os.tmpdir(), `missing-reel-${storageId}.mp4`),
+    videoStorageId: storageId
+  });
+  t.after(() => {
+    InstagramReel.findOne = originalFindOne;
+  });
+
+  const source = await getStagedVideoSource(String(storageId), { createVideoBucket: () => videoBucket });
+  const chunks = [];
+  for await (const chunk of source.createReadStream(1, 3)) chunks.push(chunk);
+
+  assert.equal(source.size, bytes.length);
+  assert.equal(Buffer.concat(chunks).toString(), 'ide');
+});
+
+test('marks a legacy staged upload failed when neither local nor GridFS media exists', async (t) => {
+  const originalFindOneAndUpdate = InstagramReel.findOneAndUpdate;
+  const originalFindById = InstagramAccount.findById;
+  const missingPath = path.join(os.tmpdir(), `missing-legacy-reel-${Date.now()}.mp4`);
+  const reel = {
+    _id: 'legacy-reel',
+    accountId: 'account-id',
+    videoPath: missingPath,
+    videoStorageId: null,
+    videoMetadata: { sourceType: 'upload' },
+    status: 'optimizing',
+    async save() {}
+  };
+  InstagramReel.findOneAndUpdate = async () => reel;
+  InstagramAccount.findById = async () => ({ _id: 'account-id' });
+  t.after(() => {
+    InstagramReel.findOneAndUpdate = originalFindOneAndUpdate;
+    InstagramAccount.findById = originalFindById;
+  });
+
+  await assert.rejects(
+    optimizeAndPublishInstagramReel('legacy-reel', {
+      generatePackage: async () => assert.fail('Must not generate a package for a missing upload')
+    }),
+    /Staged Reel file is missing after a service restart/
+  );
+  assert.equal(reel.status, 'failed');
+  assert.match(reel.error, /Restage the video before publishing/);
 });
 
 test('selects the oldest staged Reel for an enabled Instagram IST schedule slot', async (t) => {
@@ -228,6 +300,67 @@ test('selects the oldest staged Reel for an enabled Instagram IST schedule slot'
     lastScheduledTimeIst: schedule.time
   });
   assert.deepEqual(completion.$unset, { schedulerLeaseExpiresAt: 1 });
+});
+
+test('skips missing legacy uploads and schedules the next publishable Reel', async (t) => {
+  const originals = {
+    accountFind: InstagramAccount.find,
+    accountClaim: InstagramAccount.findOneAndUpdate,
+    accountUpdate: InstagramAccount.updateOne,
+    reelFind: InstagramReel.findOne,
+    reelUpdate: InstagramReel.findOneAndUpdate
+  };
+  const now = new Date('2026-12-05T05:30:00.000Z');
+  const schedule = istSchedule(now);
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'instagram-scheduled-'));
+  const validVideoPath = path.join(tempDirectory, 'valid.mp4');
+  await fs.writeFile(validVideoPath, 'video');
+  const stagedReels = [
+    {
+      _id: 'missing-legacy-reel',
+      videoPath: path.join(tempDirectory, 'missing.mp4'),
+      videoStorageId: null,
+      videoMetadata: { sourceType: 'upload' }
+    },
+    {
+      _id: 'next-valid-reel',
+      videoPath: validVideoPath,
+      videoStorageId: null,
+      videoMetadata: { sourceType: 'upload' }
+    }
+  ];
+  let publishedId = '';
+  let failedReelUpdate;
+  InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', scheduleTimesIst: [schedule.time] }]);
+  InstagramAccount.findOneAndUpdate = async () => ({ _id: 'account-id' });
+  InstagramAccount.updateOne = async () => {};
+  InstagramReel.findOne = () => ({
+    sort() { return this; },
+    select() { return this; },
+    lean: async () => stagedReels.shift() || null
+  });
+  InstagramReel.findOneAndUpdate = async (filter, update) => {
+    failedReelUpdate = { filter, update };
+    return { _id: filter._id };
+  };
+  t.after(async () => {
+    InstagramAccount.find = originals.accountFind;
+    InstagramAccount.findOneAndUpdate = originals.accountClaim;
+    InstagramAccount.updateOne = originals.accountUpdate;
+    InstagramReel.findOne = originals.reelFind;
+    InstagramReel.findOneAndUpdate = originals.reelUpdate;
+    await fs.rm(tempDirectory, { recursive: true, force: true });
+  });
+
+  await runInstagramScheduledTrigger({
+    now,
+    publish: async (reelId) => { publishedId = reelId; return { published: true }; }
+  });
+
+  assert.equal(failedReelUpdate.filter._id, 'missing-legacy-reel');
+  assert.equal(failedReelUpdate.update.$set.status, 'failed');
+  assert.match(failedReelUpdate.update.$set.error, /Restage the video before publishing/);
+  assert.equal(publishedId, 'next-valid-reel');
 });
 
 test('optimizes and publishes through a FINISHED Graph container, then removes the staged file', async (t) => {

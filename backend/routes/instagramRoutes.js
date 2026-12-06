@@ -1,11 +1,10 @@
-import fs from 'node:fs/promises';
 import express, { Router } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
 import { isAllowedFrontendOrigin } from '../config/cors.js';
 import {
-  createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoPath,
+  createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoSource,
   optimizeAndPublishInstagramReel, sanitizeInstagramAccount, stageInstagramReel,
   verifyInstagramOAuthState, MAX_VIDEO_BYTES
 } from '../services/instagramService.js';
@@ -231,12 +230,47 @@ router.post('/stage', requireInstagramAccess, express.raw({ type: ['video/mp4', 
 
 router.get('/staged/:reelId', async (req, res, next) => {
   try {
-    const videoPath = await getStagedVideoPath(req.params.reelId);
-    if (!videoPath) return res.status(404).end();
-    res.set({ 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' });
-    res.sendFile(videoPath, (error) => {
-      if (error && !res.headersSent) next(error);
+    const source = await getStagedVideoSource(req.params.reelId);
+    if (!source || source.size <= 0) return res.status(404).end();
+    const rangeHeader = req.get('range');
+    let start = 0;
+    let end = source.size - 1;
+    let statusCode = 200;
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+      if (!match || (!match[1] && !match[2])) {
+        return res.status(416).set('Content-Range', `bytes */${source.size}`).end();
+      }
+      if (!match[1]) {
+        const suffixLength = Number(match[2]);
+        if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+          return res.status(416).set('Content-Range', `bytes */${source.size}`).end();
+        }
+        start = Math.max(source.size - suffixLength, 0);
+      } else {
+        start = Number(match[1]);
+        end = match[2] ? Number(match[2]) : source.size - 1;
+      }
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= source.size || end < start) {
+        return res.status(416).set('Content-Range', `bytes */${source.size}`).end();
+      }
+      end = Math.min(end, source.size - 1);
+      statusCode = 206;
+    }
+
+    res.status(statusCode).set({
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Content-Length': String(end - start + 1),
+      'Content-Type': 'video/mp4',
+      ...(statusCode === 206 ? { 'Content-Range': `bytes ${start}-${end}/${source.size}` } : {})
     });
+    const videoStream = source.createReadStream(start, end);
+    videoStream.on('error', (error) => {
+      if (res.headersSent) res.destroy(error);
+      else next(error);
+    });
+    videoStream.pipe(res);
   } catch (error) { next(error); }
 });
 

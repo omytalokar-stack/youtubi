@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const InstagramReelSchema = new mongoose.Schema({
   accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'InstagramAccount', required: true, index: true },
   videoPath: { type: String, default: '' },
+  videoStorageId: { type: mongoose.Schema.Types.ObjectId, default: null },
   videoUrl: { type: String, required: true },
   sourceUrl: { type: String, default: '' },
   filename: { type: String, required: true },
