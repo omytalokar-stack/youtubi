@@ -260,7 +260,7 @@ test('optimizes and publishes through a FINISHED Graph container, then removes t
   assert.match(requests[0].url.pathname, /instagram-user-id\/media$/);
   assert.equal(requests[0].init.body.get('media_type'), 'REELS');
   assert.equal(requests[0].init.body.get('video_url'), 'https://api.example.test/api/instagram/staged/reel-id');
-  assert.equal(requests[1].url.searchParams.get('fields'), 'status_code,status,error_message');
+  assert.equal(requests[1].url.searchParams.get('fields'), 'status_code,status');
   assert.match(requests[2].url.pathname, /instagram-user-id\/media_publish$/);
   assert.equal(requests[2].init.body.get('creation_id'), 'container-id');
 });
@@ -324,5 +324,5 @@ test('includes Meta container rejection details when Reel processing fails', asy
 
   assert.equal(reel.status, 'failed');
   assert.equal(reel.error, 'Instagram Reel container processing ended with ERROR (status: ERROR; error: Video duration exceeds the allowed limit.).');
-  assert.equal(requests[1].searchParams.get('fields'), 'status_code,status,error_message');
+  assert.equal(requests[1].searchParams.get('fields'), 'status_code,status');
 });

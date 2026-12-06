@@ -241,7 +241,7 @@ async function publishGraphReel({ account, reel, algorithmPackage, fetchImpl, sl
   let finished = false;
   for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
     const status = await graphRequest(created.id, {
-      accessToken, params: { fields: 'status_code,status,error_message' }
+      accessToken, params: { fields: 'status_code,status' }
     }, fetchImpl);
     if (status.status_code === 'FINISHED') {
       finished = true;
