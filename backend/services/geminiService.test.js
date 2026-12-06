@@ -92,6 +92,39 @@ test('gives sentence-specific word counts when correcting spoken sentences', asy
   assert.match(prompts[1], /exactly 12 words per sentence \(60 words total\)/);
 });
 
+test('accepts a structurally valid draft after retries fail only sentence word counts', async () => {
+  const unevenBeats = [...scenes];
+  unevenBeats[0] = 'The gardener drops one tiny seed into an ordinary mug.';
+  unevenBeats[1] = 'Warm steam softly softens the soil while hidden roots begin reaching downward.';
+  const unevenDraft = validDraft({
+    script: unevenBeats.join(' '),
+    subtitleBeats: unevenBeats,
+    loopEnding: unevenBeats.at(-1),
+    scenes: unevenBeats.map((sentence, index) => ({
+      ...validDraft().scenes[index],
+      sentence,
+      visualQuery: `distinct scene ${index + 1} ${sentence}`
+    }))
+  });
+  let calls = 0;
+  const result = await generateScriptDraft(
+    'Create a Short.',
+    async () => {
+      calls += 1;
+      return JSON.stringify(unevenDraft);
+    },
+    (candidate, options) => validateCreativeDraft(candidate, [], '', options)
+  );
+
+  assert.equal(calls, 6);
+  assert.equal(result.script, unevenDraft.script);
+  assert.equal(validateCreativeDraft(result), 'every spoken sentence must contain 11-14 words');
+  assert.equal(
+    validateCreativeDraft(result, [], '', { allowSentenceWordCountVariance: true }),
+    null
+  );
+});
+
 test('reports the final word count after five corrective generations', async () => {
   let calls = 0;
   await assert.rejects(

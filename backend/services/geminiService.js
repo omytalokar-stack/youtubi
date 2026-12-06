@@ -138,7 +138,13 @@ function includesPrefix(query, prefix) {
   return !normalizedPrefix || normalizedQuery.includes(normalizedPrefix);
 }
 
-export function validateCreativeDraft(result, recentVideos = [], visualPrefix = '') {
+export function validateCreativeDraft(result, recentVideos = [], visualPrefix = '', options = {}) {
+  if (!Array.isArray(recentVideos)) {
+    options = recentVideos || {};
+    recentVideos = [];
+    visualPrefix = '';
+  }
+  const allowSentenceWordCountVariance = options.allowSentenceWordCountVariance === true;
   if (!result || typeof result !== 'object') return 'the response must be a JSON object';
   const words = typeof result.script === 'string' ? scriptWordCount(result.script) : 0;
   if (words < 55 || words > 70) return `the script has ${words} words instead of 55-70`;
@@ -155,7 +161,8 @@ export function validateCreativeDraft(result, recentVideos = [], visualPrefix = 
   if (hasTitleEchoAtOpening(result.title, result.script)) {
     return 'the opening spoken sentence repeats the title';
   }
-  if (sentences.some((sentence) => scriptWordCount(sentence) < 11 || scriptWordCount(sentence) > 14)) {
+  if (!allowSentenceWordCountVariance &&
+      sentences.some((sentence) => scriptWordCount(sentence) < 11 || scriptWordCount(sentence) > 14)) {
     return 'every spoken sentence must contain 11-14 words';
   }
   const weakOpeners = /^(?:hello\s+guys\b|kya\s+aap\s+jaante\s+hain\b|क्या\s+आप\s+जानते\s+हैं\b|doston\b.{0,80}\b(?:baat\s+kar(?:enge|te\s+hain)|talk\s+about)\b)/iu;
@@ -166,9 +173,12 @@ export function validateCreativeDraft(result, recentVideos = [], visualPrefix = 
     return 'loopEnding must exactly match the final spoken sentence';
   }
   if (!Array.isArray(result.subtitleBeats) || result.subtitleBeats.length !== SCENE_COUNT ||
-      result.subtitleBeats.some((beat) => typeof beat !== 'string' || scriptWordCount(beat) < 11 || scriptWordCount(beat) > 14) ||
+      result.subtitleBeats.some((beat) => typeof beat !== 'string' ||
+        (!allowSentenceWordCountVariance && (scriptWordCount(beat) < 11 || scriptWordCount(beat) > 14))) ||
       normalizedWords(result.subtitleBeats.join(' ')).join(' ') !== normalizedWords(result.script).join(' ')) {
-    return 'subtitleBeats must contain five 11-14 word scene beats that reproduce the script exactly';
+    return allowSentenceWordCountVariance
+      ? 'subtitleBeats must contain five scene beats that reproduce the script exactly'
+      : 'subtitleBeats must contain five 11-14 word scene beats that reproduce the script exactly';
   }
   if (!Array.isArray(result.scenes) || result.scenes.length !== SCENE_COUNT) {
     return `the draft must contain exactly ${SCENE_COUNT} scenes`;
@@ -543,7 +553,14 @@ Correction required: The previous response was not valid JSON. Return a complete
     const issue = validateDraft(result);
     if (!issue) return result;
     if (correction === MAX_DRAFT_CORRECTIONS) {
-      throw new Error(`Generated Short failed validation after ${MAX_DRAFT_CORRECTIONS} corrections: ${issue}.`);
+      const fallbackIssue = issue === 'every spoken sentence must contain 11-14 words'
+        ? validateDraft(result, { allowSentenceWordCountVariance: true })
+        : issue;
+      if (!fallbackIssue) {
+        console.warn('Generated Short accepted with uneven sentence lengths after corrective attempts.');
+        return result;
+      }
+      throw new Error(`Generated Short failed validation after ${MAX_DRAFT_CORRECTIONS} corrections: ${fallbackIssue}.`);
     }
     const rejectedTitles = /similar to a recent video/i.test(issue)
       ? [result.title, result.topic].filter(Boolean)
@@ -611,7 +628,8 @@ Do not invent channel analytics or claim unsupported facts.`;
       });
       return response.text || '';
     });
-  }, (result) => validateCreativeDraft(result, recentVideos, profile.visualKeywordsPrefix));
+  }, (result, options) =>
+    validateCreativeDraft(result, recentVideos, profile.visualKeywordsPrefix, options));
   if (typeof result.script !== 'string' || !result.hook || !result.title || !Array.isArray(result.tags)) {
     throw new Error('Gemini returned an incomplete script.');
   }
