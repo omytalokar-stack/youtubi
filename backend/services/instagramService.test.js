@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
@@ -11,6 +13,8 @@ import {
   connectInstagramAccount, createInstagramAuthorizationUrl, istSchedule,
   optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel
 } from './instagramService.js';
+
+const execFileAsync = promisify(execFile);
 
 function fakeQuery(value) {
   return {
@@ -120,6 +124,20 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   const originalFindOne = InstagramAccount.findOne;
   const originalCreate = InstagramReel.create;
   const oldPublicApiUrl = process.env.PUBLIC_API_URL;
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'instagram-upload-'));
+  const sourcePath = path.join(tempDirectory, 'input.mp4');
+  await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+    '-f', 'lavfi', '-i', 'color=c=black:s=368x368:r=30:d=3',
+    '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=44100:duration=3',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', sourcePath
+  ], { timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+  const ffprobePath = process.env.FFPROBE_PATH ||
+    (process.env.FFMPEG_PATH
+      ? path.join(path.dirname(process.env.FFMPEG_PATH), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
+      : 'ffprobe');
   process.env.PUBLIC_API_URL = 'https://api.example.test';
   InstagramAccount.exists = async () => true;
   InstagramAccount.findOne = () => fakeQuery({ _id: new mongoose.Types.ObjectId() });
@@ -136,13 +154,22 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
     if (oldPublicApiUrl === undefined) delete process.env.PUBLIC_API_URL;
     else process.env.PUBLIC_API_URL = oldPublicApiUrl;
     if (created?.videoPath) await fs.rm(created.videoPath, { force: true });
+    await fs.rm(tempDirectory, { recursive: true, force: true });
   });
 
   const reel = await stageInstagramReel({
     accountId: 'ig-account-id',
-    fileBuffer: Buffer.from('fake mp4 bytes'),
+    fileBuffer: await fs.readFile(sourcePath),
     filename: 'raw devotional reel.mp4'
   });
+  const { stdout } = await execFileAsync(ffprobePath, [
+    '-v', 'error',
+    '-show_entries', 'stream=codec_type,codec_name,bit_rate,sample_rate,channels',
+    '-of', 'json',
+    created.videoPath
+  ], { timeout: 30000, maxBuffer: 1024 * 1024 });
+  const streams = JSON.parse(stdout).streams;
+  const audioStream = streams.find((stream) => stream.codec_type === 'audio');
 
   assert.equal(reel.status, 'staged');
   assert.match(String(created._id), /^[\da-f]{24}$/i);
@@ -150,9 +177,12 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   assert.match(created.videoUrl, /^https:\/\/api\.example\.test\/api\/instagram\/staged\//);
   assert.equal(new URL(created.videoUrl).pathname.endsWith(`/${created._id}`), true);
   assert.equal(created.videoPath, path.resolve('staged-reels', `${reel._id}.mp4`));
+  assert.equal(audioStream.codec_name, 'aac');
+  assert.equal(audioStream.sample_rate, '48000');
+  assert.ok(Number(audioStream.bit_rate) <= 128000);
   assert.equal('caption' in created, false);
   assert.equal('title' in created, false);
-  assert.equal((await fs.readFile(created.videoPath)).toString(), 'fake mp4 bytes');
+  assert.ok((await fs.stat(created.videoPath)).size > 0);
 });
 
 test('selects the oldest staged Reel for an enabled Instagram IST schedule slot', async (t) => {

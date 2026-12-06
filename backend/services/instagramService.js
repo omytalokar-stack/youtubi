@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
@@ -12,6 +14,8 @@ const STAGING_DIRECTORY = path.resolve(process.cwd(), 'staged-reels');
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 120;
+const FFMPEG_TIMEOUT_MS = 480000;
+const execFileAsync = promisify(execFile);
 const OAUTH_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
@@ -171,6 +175,15 @@ function getStagedPublicUrl(reelId) {
   return new URL(`/api/instagram/staged/${reelId}`, parsed.origin).toString();
 }
 
+async function normalizeInstagramReelAudio(sourcePath, outputPath) {
+  await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', sourcePath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '2',
+    '-use_editlist', '0', '-movflags', '+faststart', outputPath
+  ], { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+}
+
 export async function stageInstagramReel({ accountId, fileBuffer, filename, videoUrl }) {
   if (!await InstagramAccount.exists({ instagramAccountId: accountId })) {
     throw new Error('Connected Instagram account not found.');
@@ -194,9 +207,12 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
   if (!/\.mp4$/i.test(safeFilename)) throw new Error('Only MP4 Reel uploads are supported.');
   await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
   const reelId = new mongoose.Types.ObjectId().toString();
+  const sourcePath = path.join(STAGING_DIRECTORY, `${reelId}.source.mp4`);
   const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
-  await fs.writeFile(videoPath, fileBuffer, { flag: 'wx' });
   try {
+    await fs.writeFile(sourcePath, fileBuffer, { flag: 'wx' });
+    await normalizeInstagramReelAudio(sourcePath, videoPath);
+    await fs.rm(sourcePath, { force: true });
     const account = await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean();
     const reel = await InstagramReel.create({
       _id: reelId, accountId: account._id, videoPath, videoUrl: getStagedPublicUrl(reelId),
@@ -205,7 +221,10 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
     });
     return reel;
   } catch (error) {
-    await fs.rm(videoPath, { force: true });
+    await Promise.all([
+      fs.rm(sourcePath, { force: true }),
+      fs.rm(videoPath, { force: true })
+    ]);
     throw error;
   }
 }
@@ -314,6 +333,10 @@ export async function optimizeAndPublishInstagramReel(reelId, {
     });
     return { reel, mediaId: publication.mediaId, publishedUrl: reel.publishedUrl };
   } catch (error) {
+    console.error('Instagram Reel optimization/publishing failed:', {
+      reelId: String(reel._id),
+      error: error.message
+    });
     reel.status = 'failed';
     reel.error = error.message;
     await reel.save();
