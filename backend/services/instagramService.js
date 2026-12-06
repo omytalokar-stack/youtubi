@@ -241,14 +241,21 @@ async function publishGraphReel({ account, reel, algorithmPackage, fetchImpl, sl
   let finished = false;
   for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
     const status = await graphRequest(created.id, {
-      accessToken, params: { fields: 'status_code' }
+      accessToken, params: { fields: 'status_code,status,error_message' }
     }, fetchImpl);
     if (status.status_code === 'FINISHED') {
       finished = true;
       break;
     }
-    if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
-      throw new Error(`Instagram Reel container processing ended with ${status.status_code}.`);
+    if (status.status_code === 'ERROR') {
+      const details = [
+        status.status ? `status: ${status.status}` : '',
+        status.error_message ? `error: ${status.error_message}` : ''
+      ].filter(Boolean).join('; ');
+      throw new Error(`Instagram Reel container processing ended with ERROR${details ? ` (${details})` : ''}.`);
+    }
+    if (status.status_code === 'EXPIRED') {
+      throw new Error('Instagram Reel container processing ended with EXPIRED.');
     }
     await sleep(POLL_INTERVAL_MS);
   }

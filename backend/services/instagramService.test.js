@@ -260,7 +260,69 @@ test('optimizes and publishes through a FINISHED Graph container, then removes t
   assert.match(requests[0].url.pathname, /instagram-user-id\/media$/);
   assert.equal(requests[0].init.body.get('media_type'), 'REELS');
   assert.equal(requests[0].init.body.get('video_url'), 'https://api.example.test/api/instagram/staged/reel-id');
-  assert.match(requests[1].url.search, /fields=status_code/);
+  assert.equal(requests[1].url.searchParams.get('fields'), 'status_code,status,error_message');
   assert.match(requests[2].url.pathname, /instagram-user-id\/media_publish$/);
   assert.equal(requests[2].init.body.get('creation_id'), 'container-id');
+});
+
+test('includes Meta container rejection details when Reel processing fails', async (t) => {
+  const originalFindOneAndUpdate = InstagramReel.findOneAndUpdate;
+  const originalFindById = InstagramAccount.findById;
+  const originalEncryptionKey = process.env.TOKEN_ENCRYPTION_KEY;
+  process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('hex');
+  const encrypted = encryptToken('test-page-access-token');
+  const reel = {
+    _id: 'reel-id',
+    accountId: 'account-id',
+    videoPath: '',
+    videoUrl: 'https://api.example.test/api/instagram/staged/reel-id',
+    filename: 'raw-video.mp4',
+    status: 'optimizing',
+    async save() {}
+  };
+  InstagramReel.findOneAndUpdate = async () => reel;
+  InstagramAccount.findById = async () => ({
+    instagramAccountId: 'instagram-user-id',
+    accessToken: { ciphertext: encrypted.refreshToken, iv: encrypted.iv, authTag: encrypted.authTag }
+  });
+  t.after(() => {
+    InstagramReel.findOneAndUpdate = originalFindOneAndUpdate;
+    InstagramAccount.findById = originalFindById;
+    if (originalEncryptionKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+    else process.env.TOKEN_ENCRYPTION_KEY = originalEncryptionKey;
+  });
+
+  const requests = [];
+  const fetchImpl = async (url) => {
+    const parsedUrl = new URL(url);
+    requests.push(parsedUrl);
+    const result = parsedUrl.pathname.endsWith('/media')
+      ? { id: 'container-id' }
+      : {
+          status_code: 'ERROR',
+          status: 'ERROR',
+          error_message: 'Video duration exceeds the allowed limit.'
+        };
+    return { ok: true, status: 200, json: async () => result };
+  };
+
+  await assert.rejects(
+    optimizeAndPublishInstagramReel('reel-id', {
+      generatePackage: async () => ({ caption: 'Test caption' }),
+      fetchImpl,
+      sleep: async () => {},
+      maxPollAttempts: 1
+    }),
+    (error) => {
+      assert.equal(
+        error.message,
+        'Instagram Reel container processing ended with ERROR (status: ERROR; error: Video duration exceeds the allowed limit.).'
+      );
+      return true;
+    }
+  );
+
+  assert.equal(reel.status, 'failed');
+  assert.equal(reel.error, 'Instagram Reel container processing ended with ERROR (status: ERROR; error: Video duration exceeds the allowed limit.).');
+  assert.equal(requests[1].searchParams.get('fields'), 'status_code,status,error_message');
 });
