@@ -157,15 +157,32 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
       return res.status(400).json({ error: 'coreHashtags must be an array of strings.' });
     }
     const update = {};
+    const unset = {};
     for (const field of ['niche', 'language', 'toneAndStyle', 'fixedFooter', 'enabled']) {
       if (input[field] !== undefined) update[field] = input[field];
     }
     if (input.coreHashtags !== undefined) update.coreHashtags = input.coreHashtags
       .map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 20);
-    if (input.scheduleTimesIst !== undefined) update.scheduleTimesIst = [...new Set(input.scheduleTimesIst)];
+    if (input.scheduleTimesIst !== undefined) {
+      update.scheduleTimesIst = [...new Set(input.scheduleTimesIst)];
+    }
+    if (input.scheduleTimesIst !== undefined || input.enabled === true) {
+      const current = await InstagramAccount.findOne({ instagramAccountId: req.params.accountId })
+        .select('scheduleTimesIst enabled').lean();
+      if (!current) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+      const currentTimes = [...(current.scheduleTimesIst || [])].sort();
+      const updatedTimes = [...(update.scheduleTimesIst || currentTimes)].sort();
+      const scheduleChanged = currentTimes.length !== updatedTimes.length ||
+        currentTimes.some((time, index) => time !== updatedTimes[index]);
+      const reenabled = input.enabled === true && !current.enabled;
+      if (scheduleChanged || reenabled) {
+        unset.lastScheduledDateIst = 1;
+        unset.lastScheduledTimeIst = 1;
+      }
+    }
     const account = await InstagramAccount.findOneAndUpdate(
       { instagramAccountId: req.params.accountId },
-      { $set: update },
+      { $set: update, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
       { new: true, runValidators: true }
     ).lean();
     if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
