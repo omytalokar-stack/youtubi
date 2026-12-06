@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
 import { encryptToken } from './cryptoService.js';
@@ -114,18 +115,19 @@ test('discovers Instagram accounts through either Page field and falls back to t
   assert.equal(fallbackRequest.searchParams.get('access_token'), 'fallback-page-token');
 });
 
-test('stages an MP4 upload without requiring any title or caption', async (t) => {
+test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption', async (t) => {
   const originalExists = InstagramAccount.exists;
   const originalFindOne = InstagramAccount.findOne;
   const originalCreate = InstagramReel.create;
   const oldPublicApiUrl = process.env.PUBLIC_API_URL;
   process.env.PUBLIC_API_URL = 'https://api.example.test';
   InstagramAccount.exists = async () => true;
-  InstagramAccount.findOne = () => fakeQuery({ _id: 'account-db-id' });
+  InstagramAccount.findOne = () => fakeQuery({ _id: new mongoose.Types.ObjectId() });
   let created;
   InstagramReel.create = async (input) => {
-    created = input;
-    return { ...input, status: 'staged' };
+    created = new InstagramReel(input);
+    await created.validate();
+    return created;
   };
   t.after(async () => {
     InstagramAccount.exists = originalExists;
@@ -143,8 +145,10 @@ test('stages an MP4 upload without requiring any title or caption', async (t) =>
   });
 
   assert.equal(reel.status, 'staged');
+  assert.match(String(created._id), /^[\da-f]{24}$/i);
   assert.equal(created.filename, 'raw_devotional_reel.mp4');
   assert.match(created.videoUrl, /^https:\/\/api\.example\.test\/api\/instagram\/staged\//);
+  assert.equal(new URL(created.videoUrl).pathname.endsWith(`/${created._id}`), true);
   assert.equal(created.videoPath, path.resolve('staged-reels', `${reel._id}.mp4`));
   assert.equal('caption' in created, false);
   assert.equal('title' in created, false);

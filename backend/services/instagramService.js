@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
 import { decryptToken, encryptToken, signOAuthState, verifyOAuthState } from './cryptoService.js';
@@ -193,7 +193,7 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
   const safeFilename = path.basename(String(filename || 'reel.mp4')).replace(/[^\w.-]/g, '_');
   if (!/\.mp4$/i.test(safeFilename)) throw new Error('Only MP4 Reel uploads are supported.');
   await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
-  const reelId = randomUUID();
+  const reelId = new mongoose.Types.ObjectId().toString();
   const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
   await fs.writeFile(videoPath, fileBuffer, { flag: 'wx' });
   try {
@@ -211,7 +211,7 @@ export async function stageInstagramReel({ accountId, fileBuffer, filename, vide
 }
 
 export async function getStagedVideoPath(reelId) {
-  if (!/^[\da-f-]{36}$/i.test(reelId)) return null;
+  if (!/^[\da-f]{24}$/i.test(reelId)) return null;
   const reel = await InstagramReel.findOne({ _id: reelId, status: { $in: ['staged', 'optimizing', 'publishing'] } })
     .select('videoPath').lean();
   return reel?.videoPath || null;
