@@ -177,10 +177,11 @@ function getStagedPublicUrl(reelId) {
 
 async function normalizeInstagramReel(sourcePath, outputPath) {
   await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
-    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', sourcePath,
+    '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+    '-filter_threads', '1', '-threads', '1', '-i', sourcePath,
     '-map', '0:v:0', '-map', '0:a:0?',
     '-vf', 'scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-threads:v', '1', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
     '-profile:v', 'high', '-level', '4.0',
     '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '2',
     '-use_editlist', '0', '-movflags', '+faststart', outputPath
