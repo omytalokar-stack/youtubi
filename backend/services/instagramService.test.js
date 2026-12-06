@@ -7,8 +7,8 @@ import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
 import { encryptToken } from './cryptoService.js';
 import {
-  istSchedule, optimizeAndPublishInstagramReel, runInstagramScheduledTrigger,
-  stageInstagramReel
+  connectInstagramAccount, createInstagramAuthorizationUrl, istSchedule,
+  optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel
 } from './instagramService.js';
 
 function fakeQuery(value) {
@@ -18,6 +18,101 @@ function fakeQuery(value) {
     lean: async () => value
   };
 }
+
+test('discovers Instagram accounts through either Page field and falls back to the Page endpoint', async (t) => {
+  const environment = [
+    'INSTAGRAM_APP_ID',
+    'INSTAGRAM_APP_SECRET',
+    'INSTAGRAM_REDIRECT_URI',
+    'OAUTH_STATE_SECRET',
+    'TOKEN_ENCRYPTION_KEY'
+  ];
+  const originalEnvironment = Object.fromEntries(environment.map((key) => [key, process.env[key]]));
+  const originalFindOneAndUpdate = InstagramAccount.findOneAndUpdate;
+  for (const [key, value] of Object.entries({
+    INSTAGRAM_APP_ID: 'test-app-id',
+    INSTAGRAM_APP_SECRET: 'test-app-secret',
+    INSTAGRAM_REDIRECT_URI: 'https://api.example.test/api/instagram/oauth/callback',
+    OAUTH_STATE_SECRET: 'test-oauth-state-secret',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('hex')
+  })) process.env[key] = value;
+  const savedAccounts = [];
+  InstagramAccount.findOneAndUpdate = async (filter, update) => {
+    savedAccounts.push({ filter, update });
+  };
+  t.after(() => {
+    InstagramAccount.findOneAndUpdate = originalFindOneAndUpdate;
+    for (const key of environment) {
+      if (originalEnvironment[key] === undefined) delete process.env[key];
+      else process.env[key] = originalEnvironment[key];
+    }
+  });
+
+  const authorizationUrl = new URL(createInstagramAuthorizationUrl());
+  assert.deepEqual(authorizationUrl.searchParams.get('scope').split(','), [
+    'pages_show_list',
+    'pages_read_engagement',
+    'instagram_basic',
+    'instagram_content_publish',
+    'business_management'
+  ]);
+
+  const requests = [];
+  const fetchImpl = async (url) => {
+    const parsedUrl = new URL(url);
+    requests.push(parsedUrl);
+    let result;
+    if (parsedUrl.pathname.endsWith('/oauth/access_token')) {
+      result = parsedUrl.searchParams.has('grant_type')
+        ? { access_token: 'long-lived-user-token' }
+        : { access_token: 'short-lived-user-token' };
+    } else if (parsedUrl.pathname.endsWith('/me/accounts')) {
+      result = {
+        data: [
+          {
+            id: 'business-page',
+            name: 'Business Page',
+            access_token: 'business-page-token',
+            instagram_business_account: { id: 'business-instagram', username: 'business_user' }
+          },
+          {
+            id: 'connected-page',
+            name: 'Connected Page',
+            access_token: 'connected-page-token',
+            connected_instagram_account: { id: 'connected-instagram', username: 'creator_user' }
+          },
+          { id: 'fallback-page', name: 'Fallback Page', access_token: 'fallback-page-token' }
+        ]
+      };
+    } else {
+      result = {
+        instagram_business_account: { id: 'fallback-instagram', username: 'fallback_user' }
+      };
+    }
+    return { ok: true, status: 200, json: async () => result };
+  };
+
+  const accounts = await connectInstagramAccount('test-oauth-code', { fetchImpl });
+
+  assert.deepEqual(accounts, [
+    { instagramAccountId: 'business-instagram', username: 'business_user' },
+    { instagramAccountId: 'connected-instagram', username: 'creator_user' },
+    { instagramAccountId: 'fallback-instagram', username: 'fallback_user' }
+  ]);
+  assert.deepEqual(savedAccounts.map(({ filter }) => filter.instagramAccountId), [
+    'business-instagram',
+    'connected-instagram',
+    'fallback-instagram'
+  ]);
+  const pageListRequest = requests.find((url) => url.pathname.endsWith('/me/accounts'));
+  assert.equal(
+    pageListRequest.searchParams.get('fields'),
+    'id,name,access_token,instagram_business_account{id,username,profile_picture_url},connected_instagram_account{id,username}'
+  );
+  const fallbackRequest = requests.find((url) => url.pathname.endsWith('/fallback-page'));
+  assert.equal(fallbackRequest.searchParams.get('fields'), 'instagram_business_account,connected_instagram_account');
+  assert.equal(fallbackRequest.searchParams.get('access_token'), 'fallback-page-token');
+});
 
 test('stages an MP4 upload without requiring any title or caption', async (t) => {
   const originalExists = InstagramAccount.exists;

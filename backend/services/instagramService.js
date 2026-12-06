@@ -12,7 +12,13 @@ const STAGING_DIRECTORY = path.resolve(process.cwd(), 'staged-reels');
 const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 120;
-const OAUTH_SCOPES = ['instagram_basic', 'instagram_content_publish', 'pages_show_list', 'pages_read_engagement'];
+const OAUTH_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'instagram_basic',
+  'instagram_content_publish',
+  'business_management'
+];
 
 function getOAuthConfig() {
   const appId = process.env.INSTAGRAM_APP_ID;
@@ -73,22 +79,70 @@ export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) 
   }, fetchImpl);
   const pageList = await graphRequest('me/accounts', {
     accessToken: longToken.access_token,
-    params: { fields: 'id,name,access_token,instagram_business_account{id,username}' }
+    params: {
+      fields: 'id,name,access_token,instagram_business_account{id,username,profile_picture_url},connected_instagram_account{id,username}'
+    }
   }, fetchImpl);
-  const professionalAccounts = (pageList.data || [])
-    .filter((page) => page.instagram_business_account?.id && page.access_token);
+  const pages = Array.isArray(pageList.data) ? pageList.data : [];
+  console.info('Instagram OAuth: Facebook Pages returned:', pages.map((page) => ({
+    id: page.id,
+    name: page.name,
+    hasAccessToken: Boolean(page.access_token),
+    instagramBusinessAccountId: page.instagram_business_account?.id || null,
+    connectedInstagramAccountId: page.connected_instagram_account?.id || null
+  })));
+
+  const professionalAccounts = [];
+  for (const listedPage of pages) {
+    let page = listedPage;
+    let instagramAccountId =
+      page.instagram_business_account?.id || page.connected_instagram_account?.id;
+
+    if (!instagramAccountId && page.id && page.access_token) {
+      console.info(`Instagram OAuth: Page ${page.id} (${page.name || 'unnamed'}) has no nested Instagram account; checking the Page endpoint.`);
+      const pageDetails = await graphRequest(page.id, {
+        accessToken: page.access_token,
+        params: { fields: 'instagram_business_account,connected_instagram_account' }
+      }, fetchImpl);
+      page = {
+        ...page,
+        instagram_business_account: pageDetails.instagram_business_account,
+        connected_instagram_account: pageDetails.connected_instagram_account
+      };
+      instagramAccountId =
+        page.instagram_business_account?.id || page.connected_instagram_account?.id;
+    }
+
+    if (!instagramAccountId) {
+      const reason = page.access_token
+        ? 'neither lookup returned an Instagram Professional account'
+        : 'no Page access token was available for fallback lookup';
+      console.info(`Instagram OAuth: Page ${page.id || '(unknown)'} (${page.name || 'unnamed'}) did not match: ${reason}.`);
+      continue;
+    }
+    if (!page.access_token) {
+      console.info(`Instagram OAuth: Page ${page.id || '(unknown)'} (${page.name || 'unnamed'}) found Instagram account ${instagramAccountId} but did not match: no Page access token was returned.`);
+      continue;
+    }
+
+    const instagramAccount = page.instagram_business_account?.id
+      ? page.instagram_business_account
+      : page.connected_instagram_account;
+    console.info(`Instagram OAuth: Page ${page.id} (${page.name || 'unnamed'}) matched Instagram account ${instagramAccountId} via ${page.instagram_business_account?.id ? 'instagram_business_account' : 'connected_instagram_account'}.`);
+    professionalAccounts.push({ ...page, instagramAccount, instagramAccountId });
+  }
   if (!professionalAccounts.length) {
     throw new Error('No Instagram Professional account is linked to the authorized Facebook Page.');
   }
   for (const page of professionalAccounts) {
     const token = encryptToken(page.access_token);
     await InstagramAccount.findOneAndUpdate(
-      { instagramAccountId: page.instagram_business_account.id },
+      { instagramAccountId: page.instagramAccountId },
       {
         $set: {
-          instagramAccountId: page.instagram_business_account.id,
+          instagramAccountId: page.instagramAccountId,
           pageId: page.id,
-          username: page.instagram_business_account.username || page.name,
+          username: page.instagramAccount.username || page.name,
           accessToken: { ciphertext: token.refreshToken, iv: token.iv, authTag: token.authTag }
         },
         $setOnInsert: { enabled: false }
@@ -97,8 +151,8 @@ export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) 
     );
   }
   return professionalAccounts.map((page) => ({
-    instagramAccountId: page.instagram_business_account.id,
-    username: page.instagram_business_account.username || page.name
+    instagramAccountId: page.instagramAccountId,
+    username: page.instagramAccount.username || page.name
   }));
 }
 
