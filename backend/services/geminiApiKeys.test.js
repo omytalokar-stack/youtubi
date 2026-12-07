@@ -56,22 +56,70 @@ test('withGeminiKey rotates keys for HTTP 400 FAILED_PRECONDITION responses', as
   assert.deepEqual(seenKeys, ['test-key-one', 'test-key-two']);
 });
 
+test('withGeminiKey rotates keys for HTTP 400 invalid API key responses', async () => {
+  resetGeminiKeyStateForTests();
+  const seenKeys = [];
+  const invalidKeyResponse = JSON.stringify({
+    error: {
+      code: 400,
+      message: 'API key not valid. Please pass a valid API key.',
+      status: 'INVALID_ARGUMENT',
+      reason: 'API_KEY_INVALID'
+    }
+  });
+  const result = await withGeminiKey(async (key) => {
+    seenKeys.push(key);
+    if (seenKeys.length === 1) throw new Error(invalidKeyResponse);
+    return 'recovered';
+  });
+
+  assert.equal(result, 'recovered');
+  assert.deepEqual(seenKeys, ['test-key-one', 'test-key-two']);
+});
+
+test('withGeminiKey rotates when the SDK exposes FAILED_PRECONDITION only in a JSON error message', async () => {
+  resetGeminiKeyStateForTests();
+  const seenKeys = [];
+  const errorMessage = JSON.stringify({
+    error: {
+      code: 400,
+      message: 'User location is not supported for the API use.',
+      status: 'FAILED_PRECONDITION'
+    }
+  });
+  const result = await withGeminiKey(async (key) => {
+    seenKeys.push(key);
+    if (seenKeys.length === 1) throw new Error(errorMessage);
+    return 'recovered';
+  });
+
+  assert.equal(result, 'recovered');
+  assert.deepEqual(seenKeys, ['test-key-one', 'test-key-two']);
+  const details = getGeminiErrorDetails(new Error(errorMessage));
+  assert.equal(details.status, 400);
+  assert.equal(details.code, 'FAILED_PRECONDITION');
+});
+
 test('withGeminiKey returns the final FAILED_PRECONDITION after all keys fail', async () => {
   resetGeminiKeyStateForTests();
   const seenKeys = [];
+  const errorMessage = JSON.stringify({
+    error: {
+      code: 400,
+      message: 'User location is not supported for the API use.',
+      status: 'FAILED_PRECONDITION'
+    }
+  });
 
   await assert.rejects(
     withGeminiKey(async (key) => {
       seenKeys.push(key);
-      throw Object.assign(
-        new Error(`400 FAILED_PRECONDITION: key ${key} is not eligible in this location.`),
-        { status: 400, code: 'FAILED_PRECONDITION' }
-      );
+      throw new Error(errorMessage);
     }, undefined, { logFailure: false }),
     (error) => {
       assert.equal(error.status, 400);
       assert.equal(error.code, 'FAILED_PRECONDITION');
-      assert.match(error.message, /not eligible in this location/);
+      assert.match(error.message, /User location is not supported/);
       return true;
     }
   );
@@ -81,14 +129,18 @@ test('withGeminiKey returns the final FAILED_PRECONDITION after all keys fail', 
 test('withGeminiModels stops model fallback after every key returns FAILED_PRECONDITION', async () => {
   resetGeminiKeyStateForTests();
   const calls = [];
+  const errorMessage = JSON.stringify({
+    error: {
+      code: 400,
+      message: 'User location is not supported for the API use.',
+      status: 'FAILED_PRECONDITION'
+    }
+  });
 
   await assert.rejects(
     withGeminiModels(['model-a', 'model-b'], async (key, model) => {
       calls.push({ key, model });
-      throw Object.assign(
-        new Error('400 FAILED_PRECONDITION: User location is not supported for the API use.'),
-        { status: 400, code: 'FAILED_PRECONDITION' }
-      );
+      throw new Error(errorMessage);
     }),
     (error) => {
       assert.equal(error.status, 400);

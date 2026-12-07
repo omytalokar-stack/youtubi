@@ -5,7 +5,7 @@ import ChannelProfile from '../models/ChannelProfile.js';
 import YouTubeCredential from '../models/YouTubeCredential.js';
 import VideoLog from '../models/VideoLog.js';
 import {
-  buildShortUploadRequest, fetchAnalyticsMetrics, fetchOmesVideoContext, getCachedChannelStats, getChannelAuth, getChannelVideosHistory, hasCompletePublicMetadata,
+  buildShortUploadRequest, fetchAnalyticsMetrics, fetchRecentVideoAnalytics, fetchOmesVideoContext, getCachedChannelStats, getChannelAuth, getChannelVideosHistory, hasCompletePublicMetadata,
   optimizeAndPublishLatestVideo, persistChannelStats, sanitizeYoutubeTags, updateChannelVideoMetadata
 } from './youtubeService.js';
 
@@ -104,6 +104,75 @@ test('queries only supported per-video YouTube Analytics metrics', async () => {
     retention: 72,
     watchTimeMinutes: 15
   });
+});
+
+test('fetches recent video analytics from the uploads playlist instead of Search API', async () => {
+  const requests = [];
+  const analytics = new Map([['video-1', {
+    impressions: 120, ctr: 4.5, averageViewDuration: 18, retention: 72, watchTimeMinutes: 15
+  }]]);
+  const videos = await fetchRecentVideoAnalytics('UCchannel', 30, {
+    getAuth: async (channelId) => {
+      assert.equal(channelId, 'UCchannel');
+      return 'auth';
+    },
+    makeYouTube: (auth) => {
+      assert.equal(auth, 'auth');
+      return {
+        channels: {
+          list: async (params) => {
+            requests.push({ method: 'channels.list', params });
+            return { data: { items: [{ contentDetails: { relatedPlaylists: { uploads: 'uploads-id' } } }] } };
+          }
+        },
+        playlistItems: {
+          list: async (params) => {
+            requests.push({ method: 'playlistItems.list', params });
+            return { data: { items: [{ contentDetails: { videoId: 'video-1' } }] } };
+          }
+        },
+        videos: {
+          list: async (params) => {
+            requests.push({ method: 'videos.list', params });
+            return { data: { items: [{
+              id: 'video-1',
+              snippet: { title: 'Recent Short', tags: ['tag'], publishedAt: '2026-12-06T10:00:00Z' },
+              statistics: { viewCount: '50', likeCount: '3' }
+            }] } };
+          }
+        },
+        search: {
+          list: async () => { throw new Error('Search API should not be called.'); }
+        }
+      };
+    },
+    fetchMetrics: async (auth, channelId, videoIds) => {
+      assert.equal(auth, 'auth');
+      assert.equal(channelId, 'UCchannel');
+      assert.deepEqual(videoIds, ['video-1']);
+      return analytics;
+    }
+  });
+
+  assert.deepEqual(requests.map(({ method }) => method), [
+    'channels.list', 'playlistItems.list', 'videos.list'
+  ]);
+  assert.deepEqual(requests[1].params, {
+    part: ['contentDetails'], playlistId: 'uploads-id', maxResults: 30
+  });
+  assert.deepEqual(videos, [{
+    videoId: 'video-1',
+    title: 'Recent Short',
+    tags: ['tag'],
+    publishedAt: '2026-12-06T10:00:00Z',
+    views: 50,
+    impressions: 120,
+    ctr: 4.5,
+    averageViewDuration: 18,
+    retention: 72,
+    likes: 3,
+    watchTimeMinutes: 15
+  }]);
 });
 
 test('persists channel KPIs and recent video analytics in the matching channel scope', async (t) => {

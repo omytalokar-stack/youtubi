@@ -8,6 +8,7 @@ import analyticsRoutes from './routes/analyticsRoutes.js';
 import channelRoutes from './routes/channelRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
 import instagramRoutes from './routes/instagramRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
 import { runScheduledTrigger } from './services/queueWorkerService.js';
 import { runInstagramScheduledTrigger } from './services/instagramService.js';
 import { createApiRateLimiter } from './middleware/rateLimiter.js';
@@ -37,6 +38,7 @@ app.use('/api/analytics', analyticsRoutes);
 app.use('/api', channelRoutes);
 app.use('/api/automation', automationRoutes);
 app.use('/api/instagram', instagramRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
 app.use((error, req, res, next) => {
   console.error(error);

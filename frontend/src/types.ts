@@ -97,3 +97,35 @@ export type PipelineStatus = {
   runMode?: 'auto-upload' | 'omes' | '';
   failedAtStage?: Exclude<PipelineStage, 'idle' | 'completed' | 'failed'>;
 };
+export type ChannelHealthStatus = 'healthy' | 'warning' | 'error';
+export type ChannelHealth = {
+  id: string;
+  platform: 'youtube' | 'instagram';
+  name: string;
+  status: ChannelHealthStatus;
+  publishStatus: string;
+  slotStatus: 'published' | 'queued' | 'retrying' | 'missed' | 'upcoming' | 'disabled';
+  lastUploadAt: string | null;
+  nextScheduledAt: string | null;
+  message: string;
+  timestamp: string | null;
+  retryCount: number;
+  alertId: string | null;
+};
+export type HealthError = {
+  id: string | null;
+  channelId: string;
+  channelName: string;
+  platform: 'youtube' | 'instagram';
+  status: ChannelHealthStatus;
+  message: string;
+  timestamp: string | null;
+  retryCount: number;
+};
+export type NotificationSummary = {
+  generatedAt: string;
+  overallSummary: [string, string];
+  alertCount: number;
+  channels: ChannelHealth[];
+  recentErrors: HealthError[];
+};

@@ -41,11 +41,40 @@ function statusCode(error) {
   if (!error || typeof error !== 'object') return undefined;
   const status = Number(error.status ?? error.response?.status);
   if (Number.isInteger(status) && status > 0) return status;
-  const details = `${error.code || ''} ${error.message || ''} ${error.cause?.code || ''} ${error.cause?.message || ''}`;
+  const payload = errorPayload(error);
+  const payloadStatus = Number(payload?.code);
+  if (Number.isInteger(payloadStatus) && payloadStatus > 0) return payloadStatus;
+  const details = `${error.code || ''} ${error.message || ''} ${error.cause?.code || ''} ${error.cause?.message || ''} ${payload?.status || ''} ${payload?.message || ''}`;
   if (/NOT_FOUND/i.test(details)) return 404;
   if (/RESOURCE_EXHAUSTED|quota exhausted|rate limit/i.test(details)) return 429;
   if (/UNAVAILABLE/i.test(details)) return 503;
   return undefined;
+}
+
+function errorPayload(error) {
+  const candidates = [
+    error?.response?.data,
+    error?.data,
+    error?.message,
+    error?.cause?.message
+  ];
+  for (const candidate of candidates) {
+    if (candidate && typeof candidate === 'object') {
+      return candidate.error && typeof candidate.error === 'object' ? candidate.error : candidate;
+    }
+    if (typeof candidate !== 'string') continue;
+    const jsonStart = candidate.indexOf('{');
+    if (jsonStart < 0) continue;
+    try {
+      const parsed = JSON.parse(candidate.slice(jsonStart));
+      if (parsed && typeof parsed === 'object') {
+        return parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 function isTransportFailure(error) {
@@ -57,21 +86,38 @@ function isTransportFailure(error) {
 }
 
 function isFailedPrecondition(error) {
+  const payload = errorPayload(error);
   const details = [
     error?.code,
     error?.message,
     error?.cause?.code,
     error?.cause?.message,
     error?.response?.data?.error?.status,
-    error?.response?.data?.error?.message
+    error?.response?.data?.error?.message,
+    payload?.status,
+    payload?.message
   ].filter(Boolean).join(' ');
   return statusCode(error) === 400 && /FAILED_PRECONDITION/i.test(details);
+}
+
+function isInvalidApiKey(error) {
+  const payload = errorPayload(error);
+  const details = [
+    error?.code,
+    error?.message,
+    error?.cause?.code,
+    error?.cause?.message,
+    payload?.status,
+    payload?.message,
+    payload?.reason
+  ].filter(Boolean).join(' ');
+  return /API_KEY_INVALID|invalid API key|API key is not valid|API key not valid/i.test(details);
 }
 
 function shouldRetryKey(error) {
   if (isTransportFailure(error)) return true;
   const status = statusCode(error);
-  return isFailedPrecondition(error) || (status === undefined
+  return isFailedPrecondition(error) || isInvalidApiKey(error) || (status === undefined
     ? /retryable http error|quota exhausted|rate limit/i.test(`${error?.message || ''} ${error?.cause?.message || ''}`)
     : modelFallbackStatuses.has(status) || status >= 500);
 }
@@ -98,9 +144,10 @@ function redactGeminiSecrets(value) {
 
 export function getGeminiErrorDetails(error) {
   const cause = error?.cause;
+  const payload = errorPayload(error);
   return {
-    status: error?.status ?? error?.response?.status,
-    code: redactGeminiSecrets(error?.code),
+    status: statusCode(error),
+    code: redactGeminiSecrets(error?.code ?? payload?.status),
     cause: redactGeminiSecrets(cause?.code || cause?.message),
     message: redactGeminiSecrets(error?.message || error)
   };
@@ -114,9 +161,8 @@ export function sanitizeGeminiError(error) {
   const details = getGeminiErrorDetails(error);
   const safeError = new Error(details.message || 'Gemini request failed.');
   safeError.name = error?.name || 'Error';
-  if (error?.status !== undefined) safeError.status = error.status;
-  else if (error?.response?.status !== undefined) safeError.response = { status: error.response.status };
-  if (error?.code !== undefined) safeError.code = details.code;
+  if (details.status !== undefined) safeError.status = details.status;
+  if (details.code !== undefined) safeError.code = details.code;
   if (error?.cause !== undefined) {
     safeError.cause = {
       ...(error.cause?.code !== undefined ? { code: redactGeminiSecrets(error.cause.code) } : {}),
@@ -145,7 +191,7 @@ function selectAvailableKey(keys) {
 
 function putKeyOnCooldown(apiKey, error) {
   const status = statusCode(error);
-  if ([401, 403, 429].includes(status) || isFailedPrecondition(error)) {
+  if ([401, 403, 429].includes(status) || isFailedPrecondition(error) || isInvalidApiKey(error)) {
     keyCooldownUntil.set(apiKey, Date.now() + keyCooldownMs);
   }
 }

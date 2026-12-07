@@ -428,6 +428,53 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .ios-install-guide ol { display: flex; flex-direction: column; gap: 5px; margin: 0; padding-left: 24px; line-height: 1.5; }
 .ios-install-guide li strong { color: var(--text); }
 .install-unavailable { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.notification-count { position: absolute; top: -4px; right: -5px; display: grid; min-width: 16px; height: 16px; padding: 0 4px; place-items: center; border: 1px solid var(--page); border-radius: 9px; background: var(--red); color: #fff; font: 600 8px 'DM Mono', monospace; }
+.health-backdrop { position: fixed; z-index: 60; inset: 0; display: flex; justify-content: flex-end; background: #08090dbb; backdrop-filter: blur(4px); }
+.health-drawer { display: flex; width: min(100%, 560px); height: 100%; flex-direction: column; border-left: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow); animation: enter .18s ease-out; }
+.health-drawer-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 23px 15px; border-bottom: 1px solid var(--line-soft); }
+.health-drawer-header .section-kicker { font-size: 8px; }
+.health-drawer-header h2 { margin: 7px 0 0; color: var(--text); font: 600 17px Manrope, sans-serif; }
+.health-icon-button { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-raised); color: var(--muted); cursor: pointer; }
+.health-toolbar { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 23px; border-bottom: 1px solid var(--line-soft); }
+.health-toolbar .button { min-height: 31px; padding: 0 9px; font-size: 9px; }
+.health-drawer-body { overflow-y: auto; flex: 1; padding: 18px 23px 24px; }
+.health-summary { display: flex; align-items: flex-start; gap: 10px; padding: 13px; border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 6%, var(--panel-raised)); }
+.health-summary-icon { display: grid; width: 27px; height: 27px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: var(--accent-wash); color: var(--accent); }
+.health-summary p { margin: 0; color: var(--text); font-size: 10px; line-height: 1.55; }
+.health-summary p + p { margin-top: 4px; color: var(--muted); }
+.health-load-error { margin-top: 12px; padding: 10px 11px; border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); border-radius: 7px; color: var(--red); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.health-channel-list { margin-top: 21px; }
+.health-list-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+.health-list-heading h3 { margin: 0; color: var(--text); font-size: 11px; font-weight: 600; }
+.health-list-heading > span { color: var(--subtle); font: 9px 'DM Mono', monospace; }
+.health-channel-card { margin-bottom: 9px; padding: 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
+.health-channel-heading { display: flex; min-width: 0; align-items: center; gap: 9px; }
+.health-platform-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-raised); }
+.health-platform-youtube { color: #ef7078; }
+.health-platform-instagram { color: #cf86e9; }
+.health-channel-name { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.health-channel-name strong { overflow: hidden; color: var(--text); font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.health-channel-name small { color: var(--subtle); font-size: 8px; text-transform: capitalize; }
+.health-status { flex: 0 0 auto; padding: 4px 6px; border: 1px solid transparent; border-radius: 5px; font: 8px 'DM Mono', monospace; }
+.health-status-healthy { border-color: color-mix(in srgb, var(--green) 25%, transparent); background: color-mix(in srgb, var(--green) 8%, transparent); color: var(--green); }
+.health-status-warning { border-color: color-mix(in srgb, var(--amber) 25%, transparent); background: color-mix(in srgb, var(--amber) 8%, transparent); color: var(--amber); }
+.health-status-error { border-color: color-mix(in srgb, var(--red) 28%, transparent); background: color-mix(in srgb, var(--red) 8%, transparent); color: var(--red); }
+.health-channel-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--line-soft); }
+.health-channel-times > div { display: flex; min-width: 0; align-items: flex-start; gap: 6px; color: var(--subtle); }
+.health-channel-times > div svg { flex: 0 0 auto; margin-top: 2px; }
+.health-channel-times span { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.health-channel-times small { color: var(--subtle); font-size: 8px; }
+.health-channel-times strong { color: var(--muted); font-size: 9px; font-weight: 500; line-height: 1.45; }
+.health-channel-message { margin: 11px 0 0; padding: 8px 9px; border-radius: 6px; color: var(--muted); background: var(--panel-raised); font-size: 9px; line-height: 1.55; overflow-wrap: anywhere; }
+.health-message-warning { color: var(--amber); }
+.health-message-error { color: var(--red); }
+.health-empty { display: flex; min-height: 105px; align-items: center; justify-content: center; gap: 8px; color: var(--subtle); font-size: 10px; }
+.health-updated { margin: 13px 0 0; color: var(--subtle); font: 8px 'DM Mono', monospace; text-align: right; }
+@media (max-width: 600px) {
+  .health-drawer-header, .health-toolbar { padding-right: 15px; padding-left: 15px; }
+  .health-drawer-body { padding-right: 15px; padding-left: 15px; }
+  .health-channel-times { gap: 7px; }
+}
 .setup-state, .loading-screen { display: flex; min-height: 68vh; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
 .setup-orb { display: grid; width: 58px; height: 58px; margin-bottom: 21px; place-items: center; border: 1px solid #b6a4ff38; border-radius: 19px; background: radial-gradient(circle, #b6a4ff20, #b6a4ff08); color: var(--accent); font-size: 25px; }
 .setup-state .section-kicker { display: block; }

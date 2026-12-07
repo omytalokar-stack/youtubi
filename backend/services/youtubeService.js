@@ -141,16 +141,35 @@ export async function listConnectedChannels() {
   return YouTubeCredential.find({}).select('channelId channelTitle thumbnailUrl').sort({ channelTitle: 1 }).lean();
 }
 
+async function fetchRecentUploadIds(youtube, channelId, limit, channelResponse) {
+  const channel = channelResponse || await youtube.channels.list({
+    part: ['contentDetails'],
+    id: [channelId],
+    maxResults: 1
+  });
+  const uploadsPlaylistId = channel.data.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+  if (!uploadsPlaylistId) return [];
+
+  const playlist = await youtube.playlistItems.list({
+    part: ['contentDetails'],
+    playlistId: uploadsPlaylistId,
+    maxResults: limit
+  });
+  return (playlist.data.items || [])
+    .map((item) => item.contentDetails?.videoId || item.snippet?.resourceId?.videoId)
+    .filter(Boolean);
+}
+
 async function fetchLiveChannelStats(channelId) {
   const auth = await getChannelAuth(channelId);
   const youtube = google.youtube({ version: 'v3', auth });
-  const [channelResponse, videoResponse] = await Promise.all([
-    youtube.channels.list({ part: ['statistics', 'snippet'], id: [channelId] }),
-    youtube.search.list({ part: ['snippet'], channelId, type: ['video'], order: 'date', maxResults: 10 })
-  ]);
+  const channelResponse = await youtube.channels.list({
+    part: ['statistics', 'snippet', 'contentDetails'],
+    id: [channelId]
+  });
   const channel = channelResponse.data.items?.[0];
   if (!channel) throw new Error(`YouTube returned no channel for ${channelId}.`);
-  const videoIds = (videoResponse.data.items || []).map((video) => video.id?.videoId).filter(Boolean);
+  const videoIds = await fetchRecentUploadIds(youtube, channelId, 10, channelResponse);
   const details = videoIds.length ? await youtube.videos.list({ part: ['statistics', 'snippet'], id: videoIds }) : { data: { items: [] } };
   const analyticsByVideo = videoIds.length ? await fetchAnalyticsMetrics(auth, channelId, videoIds) : new Map();
   const analytics = google.youtubeAnalytics({ version: 'v2', auth });
@@ -316,22 +335,19 @@ export async function fetchAnalyticsMetrics(auth, channelId, videoIds, makeAnaly
   return result;
 }
 
-export async function fetchRecentVideoAnalytics(channelId, limit = 30) {
-  const auth = await getChannelAuth(channelId);
-  const youtube = google.youtube({ version: 'v3', auth });
-  const search = await youtube.search.list({
-    part: ['snippet'],
-    channelId,
-    type: ['video'],
-    order: 'date',
-    maxResults: Math.min(Math.max(limit, 1), 50)
-  });
-  const videoIds = (search.data.items || []).map((item) => item.id?.videoId).filter(Boolean);
+export async function fetchRecentVideoAnalytics(channelId, limit = 30, dependencies = {}) {
+  const getAuth = dependencies.getAuth || getChannelAuth;
+  const makeYouTube = dependencies.makeYouTube || ((auth) => google.youtube({ version: 'v3', auth }));
+  const fetchMetrics = dependencies.fetchMetrics || fetchAnalyticsMetrics;
+  const auth = await getAuth(channelId);
+  const youtube = makeYouTube(auth);
+  const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 30), 1), 50);
+  const videoIds = await fetchRecentUploadIds(youtube, channelId, boundedLimit);
   if (!videoIds.length) return [];
 
   const [details, analyticsByVideo] = await Promise.all([
     youtube.videos.list({ part: ['snippet', 'statistics'], id: videoIds }),
-    fetchAnalyticsMetrics(auth, channelId, videoIds)
+    fetchMetrics(auth, channelId, videoIds)
   ]);
   return (details.data.items || []).map((video) => {
     const analytics = analyticsByVideo.get(video.id) || {};

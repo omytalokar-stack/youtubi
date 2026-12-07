@@ -24,6 +24,10 @@ OMES browser access uses `POST`, `GET`, and `DELETE /api/channels/omes/session` 
 
 Manual `POST /api/automation/publish/:channelId` requests remain `202 Accepted` while the normal pipeline runs in the background; the worker refuses to generate/upload when that channel has OMES enabled.
 
+## System & Channel Health
+
+The Creator Studio notification bell opens a unified YouTube and Instagram health view. `GET /api/notifications/summary` returns each connected channel's latest upload, next IST schedule, queued/retrying/missed/published slot state, translated issue message, and available retry count, together with a two-line overall summary and recent alerts. The endpoint is not cached so refreshes reflect the latest persisted scheduler and publishing state.
+
 ## Instagram OMES
 
 Instagram OMES is a separate Studio page and publishing workflow; it does not share or update YouTube channel profiles, metadata blueprints, OMES records, or schedule slots. Configure `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, and `INSTAGRAM_REDIRECT_URI` in the backend environment, and add that exact callback URL to the Meta app. The Meta app must have the Instagram Graph API permissions for professional-account lookup and content publishing. OAuth discovers Creator/Business accounts linked to authorized Facebook Pages; page access tokens are stored encrypted with the existing AES-256-GCM `TOKEN_ENCRYPTION_KEY`. Instagram account, staging, and publishing controls require the configured `CRON_SECRET`; the Studio unlocks them with a separate 30-day HttpOnly session cookie and never stores the secret in browser storage.

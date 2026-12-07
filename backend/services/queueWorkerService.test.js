@@ -146,6 +146,44 @@ test('catches up OMES after its IST time and enforces the alternate-day cooldown
   }, current, now), false);
 });
 
+test('allows a changed daily OMES slot to catch up on the same IST date', () => {
+  const now = new Date('2026-11-18T18:00:00.000Z');
+  const current = getIstSchedule(now);
+  const previousScheduledRun = {
+    source: 'scheduled',
+    mode: 'omes',
+    scheduledDateIst: current.todayIst,
+    scheduledTimeIst: '20:02'
+  };
+  const changedDailySlot = {
+    automation: {
+      omes: {
+        enabled: true,
+        frequency: 'daily',
+        publishTimeIst: '23:15',
+        lastOmesRunAt: new Date('2026-11-18T14:32:09.012Z')
+      },
+      lastRun: previousScheduledRun
+    }
+  };
+
+  assert.equal(isOmesDueForSchedule(changedDailySlot, current, now), true);
+  assert.equal(isOmesDueForSchedule({
+    ...changedDailySlot,
+    automation: {
+      ...changedDailySlot.automation,
+      omes: { ...changedDailySlot.automation.omes, frequency: 'alternate' }
+    }
+  }, current, now), false);
+  assert.equal(isOmesDueForSchedule({
+    ...changedDailySlot,
+    automation: {
+      ...changedDailySlot.automation,
+      lastRun: { ...previousScheduledRun, scheduledTimeIst: '23:15' }
+    }
+  }, current, now), false);
+});
+
 test('keeps a queued channel eligible after its scheduled time if its schedule is unchanged', () => {
   const scheduledProfile = {
     autoPublishEnabled: true,

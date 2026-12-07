@@ -132,8 +132,15 @@ export function isOmesDueForSchedule(profile, current = getIstSchedule(), now = 
   if (!omes.lastOmesRunAt) return true;
 
   const lastRun = new Date(omes.lastOmesRunAt);
-  if (Number.isNaN(lastRun.getTime()) || lastRun > now ||
-      getIstSchedule(lastRun).todayIst === current.todayIst) return false;
+  if (Number.isNaN(lastRun.getTime()) || lastRun > now) return false;
+  if (getIstSchedule(lastRun).todayIst === current.todayIst) {
+    const previousScheduledRun = profile.automation?.lastRun;
+    const scheduleChangedAfterRun = previousScheduledRun?.source === 'scheduled' &&
+      previousScheduledRun.mode === 'omes' &&
+      previousScheduledRun.scheduledDateIst === current.todayIst &&
+      previousScheduledRun.scheduledTimeIst !== omes.publishTimeIst;
+    if (!scheduleChangedAfterRun) return false;
+  }
   if (omes.frequency === 'alternate') {
     return now.getTime() - lastRun.getTime() >= 44 * 60 * 60 * 1000;
   }
