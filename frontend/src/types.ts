@@ -97,7 +97,7 @@ export type PipelineStatus = {
   runMode?: 'auto-upload' | 'omes' | '';
   failedAtStage?: Exclude<PipelineStage, 'idle' | 'completed' | 'failed'>;
 };
-export type ChannelHealthStatus = 'healthy' | 'warning' | 'error';
+export type ChannelHealthStatus = 'healthy' | 'warning' | 'error' | 'expired';
 export type ChannelHealth = {
   id: string;
   platform: 'youtube' | 'instagram';

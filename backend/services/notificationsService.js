@@ -6,6 +6,7 @@ import YouTubeCredential from '../models/YouTubeCredential.js';
 
 const IST_TIME_ZONE = 'Asia/Kolkata';
 const MISSED_SLOT_GRACE_MS = 15 * 60 * 1000;
+const ALERT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 function getIstSchedule(date) {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -156,11 +157,11 @@ function buildYoutubeHealth(credential, profile, latestVideo, now) {
   const id = `youtube:${credential.channelId}`;
   const name = credential.channelTitle || credential.channelId;
   if (!profile) {
-    const message = buildMessage(name, 'YouTube', 'channel profile missing', now, 0);
+    const message = buildMessage(name, 'YouTube', 'channel profile missing', credential.createdAt || now, 0);
     return makeHealthRow({
       id, platform: 'youtube', name, status: 'error', publishStatus: 'failed',
       slotStatus: 'missed', lastUploadAt: latestVideo?.publishedAt || null,
-      message, timestamp: now, rawError: 'channel profile missing'
+      message, timestamp: credential.createdAt || now, rawError: 'channel profile missing'
     });
   }
 
@@ -188,7 +189,12 @@ function buildYoutubeHealth(credential, profile, latestVideo, now) {
   const runIsActive = runMatchesMode && ['queued', 'running'].includes(run.status);
   const runIsFailed = run.status === 'failed' && !runIsResolvedByLaterUpload;
   const runCompletedToday = runMatchesMode && run.status === 'completed' && runDate === current.date;
-  const runTimestamp = run.finishedAt || profile.updatedAt || run.startedAt || now;
+  const scheduledAt = run.scheduledDateIst && run.scheduledTimeIst
+    ? toIstDateTime(run.scheduledDateIst, run.scheduledTimeIst)
+    : null;
+  const runTimestamp = ['queued', 'running'].includes(run.status)
+    ? scheduledAt || run.startedAt || profile.updatedAt || now
+    : run.finishedAt || run.startedAt || profile.updatedAt || now;
   let slotStatus = schedule.enabled ? 'upcoming' : 'disabled';
   let status = 'healthy';
   let publishStatus = latestVideo ? 'published' : 'none';
@@ -282,7 +288,7 @@ function buildInstagramHealth(account, latestReel, now) {
     status = 'warning';
     slotStatus = 'missed';
     rawError = 'missed schedule slot';
-    timestamp = now;
+    timestamp = account.updatedAt || now;
     message = buildMessage(name, 'Instagram', 'schedule time missing', timestamp, retryCount);
   } else if (account.enabled) {
     const dueTimes = times.filter((time) => time <= current.time);
@@ -347,6 +353,22 @@ function buildInstagramHealth(account, latestReel, now) {
   });
 }
 
+function expireOldAlert(channel, now) {
+  if (channel.status === 'healthy') return channel;
+  const timestamp = channel.timestamp ? new Date(channel.timestamp).getTime() : Number.NaN;
+  if (Number.isFinite(timestamp) && now.getTime() - timestamp < ALERT_RETENTION_MS) return channel;
+  return {
+    ...channel,
+    status: 'expired',
+    publishStatus: 'no recent alert',
+    slotStatus: channel.nextScheduledAt ? 'upcoming' : 'disabled',
+    message: '',
+    timestamp: null,
+    retryCount: 0,
+    alertId: null
+  };
+}
+
 export function buildNotificationsSummary({
   youtubeChannels = [], profiles = [], youtubeVideos = [],
   instagramAccounts = [], instagramReels = [], now = new Date()
@@ -366,20 +388,26 @@ export function buildNotificationsSummary({
       reelsByAccount.get(String(account._id)),
       now
     ))
-  ];
+  ].map((channel) => expireOldAlert(channel, now));
 
-  const issues = channels.filter((channel) => channel.status !== 'healthy')
+  const issues = channels.filter((channel) => ['warning', 'error'].includes(channel.status))
     .sort((left, right) => {
       if (left.status !== right.status) return left.status === 'error' ? -1 : 1;
       return new Date(right.timestamp || 0).getTime() - new Date(left.timestamp || 0).getTime();
     });
   const nextScheduled = channels.filter((channel) => channel.nextScheduledAt)
     .sort((left, right) => new Date(left.nextScheduledAt).getTime() - new Date(right.nextScheduledAt).getTime())[0];
+  const expiredCount = channels.filter((channel) => channel.status === 'expired').length;
   const overallSummary = issues.length
     ? [
       `${issues.length} channel(s) par attention chahiye; ${channels.filter((channel) => channel.status === 'error').length} error/missed hain.`,
       issues[0].message
     ]
+    : expiredCount
+      ? [
+        `${expiredCount} purane alert(s) 24 ghante baad notifications se hata diye gaye.`,
+        'Sirf alert details expire hui hain; upload aur channel history safe hai.'
+      ]
     : [
       'System normal hai; connected channels mein koi active error ya missed slot nahi.',
       nextScheduled
@@ -409,10 +437,10 @@ export function buildNotificationsSummary({
 
 export async function getNotificationsSummary({ now = new Date() } = {}) {
   const youtubeChannels = await YouTubeCredential.find({})
-    .select('channelId channelTitle').sort({ channelTitle: 1 }).lean();
+    .select('channelId channelTitle createdAt').sort({ channelTitle: 1 }).lean();
   const channelIds = youtubeChannels.map((channel) => channel.channelId);
   const instagramAccounts = await InstagramAccount.find({})
-    .select('instagramAccountId username scheduleTimesIst enabled lastScheduledDateIst lastScheduledTimeIst schedulerLeaseExpiresAt')
+    .select('instagramAccountId username scheduleTimesIst enabled lastScheduledDateIst lastScheduledTimeIst schedulerLeaseExpiresAt updatedAt createdAt')
     .sort({ username: 1 }).lean();
   const accountIds = instagramAccounts.map((account) => account._id);
   const [profiles, youtubeVideos, instagramReels] = await Promise.all([

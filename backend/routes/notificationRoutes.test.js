@@ -118,6 +118,42 @@ test('translates Gemini, OAuth, and render failures without exposing provider de
   }
 });
 
+test('expires unresolved notification details at 24 hours but keeps channel history', () => {
+  const lastUploadAt = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+  const summary = buildNotificationsSummary({
+    now,
+    youtubeChannels: [{ channelId, channelTitle: 'Old Alert Channel' }],
+    profiles: [{
+      channelId,
+      autoPublishEnabled: true,
+      publishTimeIst: '01:00',
+      automation: {
+        lastRun: {
+          status: 'failed',
+          source: 'scheduled',
+          mode: 'auto-upload',
+          scheduledDateIst: '2026-12-05',
+          finishedAt: new Date(now.getTime() - 24 * 60 * 60 * 1000),
+          retryCount: 6,
+          reason: 'Quota exceeded'
+        }
+      }
+    }],
+    youtubeVideos: [{ _id: channelId, publishedAt: lastUploadAt }]
+  });
+
+  assert.equal(summary.alertCount, 0);
+  assert.equal(summary.recentErrors.length, 0);
+  assert.equal(summary.channels[0].status, 'expired');
+  assert.equal(summary.channels[0].publishStatus, 'no recent alert');
+  assert.equal(summary.channels[0].message, '');
+  assert.equal(summary.channels[0].timestamp, null);
+  assert.equal(summary.channels[0].retryCount, 0);
+  assert.equal(summary.channels[0].alertId, null);
+  assert.equal(summary.channels[0].lastUploadAt, lastUploadAt.toISOString());
+  assert.match(summary.overallSummary[0], /24 ghante/);
+});
+
 test('serves the no-store notification summary endpoint', async () => {
   const expected = {
     generatedAt: now.toISOString(),

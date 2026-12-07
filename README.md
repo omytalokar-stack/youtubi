@@ -26,7 +26,7 @@ Manual `POST /api/automation/publish/:channelId` requests remain `202 Accepted` 
 
 ## System & Channel Health
 
-The Creator Studio notification bell opens a unified YouTube and Instagram health view. `GET /api/notifications/summary` returns each connected channel's latest upload, next IST schedule, queued/retrying/missed/published slot state, translated issue message, and available retry count, together with a two-line overall summary and recent alerts. The endpoint is not cached so refreshes reflect the latest persisted scheduler and publishing state.
+The Creator Studio notification bell opens a unified YouTube and Instagram health view. `GET /api/notifications/summary` returns each connected channel's latest upload, next IST schedule, queued/retrying/missed/published slot state, translated issue message, and available retry count, together with a two-line overall summary and recent alerts. Alerts expire from the notification view after 24 hours, including unresolved alerts. The summary is computed from existing records and is not stored separately, so expiry does not reclaim MongoDB space or delete channel history. The endpoint is not cached so refreshes reflect the latest persisted scheduler and publishing state.
 
 ## Instagram OMES
 

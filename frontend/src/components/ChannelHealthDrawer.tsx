@@ -25,7 +25,8 @@ function formatIstDate(value: string | null): string {
 function StatusBadge({ channel }: { channel: ChannelHealth }) {
   const label = channel.status === 'error'
     ? 'Action needed'
-    : channel.status === 'warning' ? 'In progress' : 'Healthy';
+    : channel.status === 'warning' ? 'In progress'
+      : channel.status === 'expired' ? 'No recent alert' : 'Healthy';
   return <span className={`health-status health-status-${channel.status}`}>{label}</span>;
 }
 
