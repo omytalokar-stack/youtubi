@@ -536,6 +536,38 @@ test('temporary provider failures remain queued for the 10-second scheduled work
   assert.ok(persisted.at(-1).run.nextAttemptAt <= new Date(now.getTime() + SCHEDULE_RETRY_BASE_MS + 1000));
 });
 
+test('scheduled OMES retries after Gemini repeatedly generates duplicate titles', async (t) => {
+  const originalFind = ChannelProfile.find;
+  const channelId = `UC${'d'.repeat(22)}`;
+  const now = new Date();
+  const persisted = [];
+  const publishTimeIst = getIstSchedule(now).timeIst;
+  ChannelProfile.find = () => ({
+    lean: async () => [{
+      channelId,
+      autoPublishEnabled: false,
+      automation: {
+        omes: { enabled: true, frequency: 'daily', publishTimeIst, lastOmesRunAt: null }
+      }
+    }]
+  });
+  t.after(() => { ChannelProfile.find = originalFind; });
+
+  const result = await runScheduledTrigger({
+    now,
+    recordRun: async (id, run) => persisted.push({ id, run }),
+    publishOmes: async () => {
+      throw new Error('Gemini generated a duplicate or heavily overlapping title after 3 attempts.');
+    }
+  });
+
+  assert.equal(result.results[0].retryQueued, true);
+  assert.equal(persisted.at(-1).run.status, 'queued');
+  assert.match(persisted.at(-1).run.reason, /retrying automatically/);
+  assert.equal(persisted.at(-1).run.retryCount, 1);
+  assert.ok(persisted.at(-1).run.nextAttemptAt > now);
+});
+
 test('exhausted Gemini key failover remains queued for scheduled retry on 400 and 403', async (t) => {
   const originalFind = ChannelProfile.find;
   const channelId = `UC${'g'.repeat(22)}`;
