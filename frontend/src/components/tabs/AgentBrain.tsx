@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { API_URL, api } from '../../lib/api';
 import { Modal } from '../Modal';
 import { Check, Circle, LoaderCircle, Plus, Rocket, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { Brain, PipelineStage, PipelineStatus } from '../../types';
+
+const activeStages: PipelineStage[] = ['dna', 'writing', 'rendering', 'uploading'];
 
 export function AgentBrain() {
   const { channelId, profile, brain, setNotice, refresh } = useApp();
@@ -14,10 +16,38 @@ export function AgentBrain() {
   const [itemText, setItemText] = useState('');
   const [result, setResult] = useState('');
   const [jobStatus, setJobStatus] = useState<PipelineStatus | null>(null);
-  const activeStages: PipelineStage[] = ['dna', 'writing', 'rendering', 'uploading'];
+  const publishStartedAt = useRef(0);
+  const publishRequestId = useRef(0);
   const jobIsActive = Boolean(jobStatus && (
     activeStages.includes(jobStatus.stage) || jobStatus.stage === 'optimizing'
   ));
+  const publishInProgress = jobIsActive || jobStatus?.runStatus === 'queued';
+
+  const reconcileManualPublish = useCallback((status: PipelineStatus) => {
+    const updatedAt = Date.parse(status.timestamp);
+    if (
+      !publishing || !publishStartedAt.current ||
+      status.channelId !== channelId || status.runSource !== 'manual' ||
+      !Number.isFinite(updatedAt) || updatedAt <= publishStartedAt.current
+    ) return;
+
+    let message: string;
+    if (status.stage === 'failed') {
+      message = `Failed during ${status.failedAtStage || 'the pipeline'} · ${status.reason || 'Check backend logs.'}`;
+    } else if (status.stage === 'completed') {
+      message = `Published: ${status.lastVideoTitle || 'Short complete'}`;
+    } else if (activeStages.includes(status.stage)) {
+      message = 'Native Short generation and publishing started in the background.';
+    } else {
+      return;
+    }
+
+    publishRequestId.current += 1;
+    publishStartedAt.current = 0;
+    setConfirm(false);
+    setPublishing(false);
+    setResult(message);
+  }, [channelId, publishing]);
 
   useEffect(() => {
     setJobStatus(null);
@@ -26,34 +56,57 @@ export function AgentBrain() {
     source.onmessage = (event) => {
       try {
         const status = JSON.parse(event.data) as PipelineStatus;
-        if (status.channelId === channelId) setJobStatus(status);
+        if (status.channelId === channelId) {
+          setJobStatus(status);
+          reconcileManualPublish(status);
+        }
       } catch {
         setNotice('The pipeline status update could not be read.');
       }
     };
     return () => source.close();
-  }, [channelId, setNotice]);
+  }, [channelId, reconcileManualPublish, setNotice]);
 
   useEffect(() => {
-    if (!channelId || !jobIsActive) return;
-    const interval = window.setInterval(() => {
+    if (!channelId || (!jobIsActive && !publishing)) return;
+    let active = true;
+    const refreshStatus = () => {
       api<PipelineStatus>(`/automation/status/${encodeURIComponent(channelId)}`)
         .then((status) => {
-          if (status.channelId === channelId) setJobStatus(status);
+          if (!active || status.channelId !== channelId) return;
+          setJobStatus(status);
+          reconcileManualPublish(status);
         })
-        .catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Could not refresh pipeline status.'));
-    }, 5000);
-    return () => window.clearInterval(interval);
-  }, [channelId, jobIsActive, setNotice]);
+        .catch((error: unknown) => {
+          if (active) setNotice(error instanceof Error ? error.message : 'Could not refresh pipeline status.');
+        });
+    };
+    void refreshStatus();
+    const interval = window.setInterval(refreshStatus, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [channelId, jobIsActive, publishing, reconcileManualPublish, setNotice]);
 
   async function publish() {
+    const requestId = ++publishRequestId.current;
+    publishStartedAt.current = Date.now();
     setPublishing(true); setResult('');
     try {
       const data = await api<{ accepted: boolean; message: string }>(`/automation/publish/${encodeURIComponent(channelId)}`, { method: 'POST', body: '{}' });
+      if (requestId !== publishRequestId.current) return;
+      publishStartedAt.current = 0;
       setResult(data.message || 'Native publishing started in the background.');
       setConfirm(false);
-    } catch (error) { setConfirm(false); setResult(error instanceof Error ? error.message : 'Publish failed.'); }
-    finally { setPublishing(false); }
+    } catch (error) {
+      if (requestId !== publishRequestId.current) return;
+      publishStartedAt.current = 0;
+      setConfirm(false);
+      setResult(error instanceof Error ? error.message : 'Publish failed.');
+    } finally {
+      if (requestId === publishRequestId.current) setPublishing(false);
+    }
   }
 
   async function toggleLearning() {
@@ -124,7 +177,7 @@ export function AgentBrain() {
       })}</div>
     </section>
     <div className="brain-grid">
-      <section className="panel publish-panel"><div className="publish-orb"><Rocket size={22} /></div><span className="section-kicker">READY WHEN YOU ARE</span><h2>Create & publish<br />a Short now</h2><p>Dimag uses this channel’s creative blueprint and its own learning memory, then uploads directly to YouTube.</p><div className="publish-target"><span className="target-avatar">{profile?.channelTitle?.slice(0, 1) || 'Y'}</span><span><small>PUBLISHING TO</small><strong>{profile?.channelTitle || 'Select a channel'}</strong></span><span className={`privacy-pill privacy-${profile?.automation.privacyStatus || 'private'}`}>{(profile?.automation.privacyStatus || 'private').toUpperCase()}</span></div><button className="button button-primary publish-button" disabled={!channelId || publishing} onClick={() => setConfirm(true)}>{publishing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Create & Publish Short Now</button>{result && <div className={result.includes('started') ? 'publish-result' : 'publish-error'}>{result}</div>}</section>
+      <section className="panel publish-panel"><div className="publish-orb"><Rocket size={22} /></div><span className="section-kicker">READY WHEN YOU ARE</span><h2>Create & publish<br />a Short now</h2><p>Dimag uses this channel’s creative blueprint and its own learning memory, then uploads directly to YouTube.</p><div className="publish-target"><span className="target-avatar">{profile?.channelTitle?.slice(0, 1) || 'Y'}</span><span><small>PUBLISHING TO</small><strong>{profile?.channelTitle || 'Select a channel'}</strong></span><span className={`privacy-pill privacy-${profile?.automation.privacyStatus || 'private'}`}>{(profile?.automation.privacyStatus || 'private').toUpperCase()}</span></div><button className="button button-primary publish-button" disabled={!channelId || publishing || publishInProgress} onClick={() => setConfirm(true)}>{publishing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Create & Publish Short Now</button>{result && <div className={result.includes('started') ? 'publish-result' : 'publish-error'}>{result}</div>}</section>
       <section className="panel brain-memory-panel"><div className="section-heading"><div><span className="section-kicker">CHANNEL MEMORY</span><h2>What Dimag remembers</h2></div><button className={`switch small-switch ${brain?.selfCorrectionEnabled ? 'switch-on' : ''}`} role="switch" aria-label="Toggle self correction" aria-checked={brain?.selfCorrectionEnabled || false} disabled={busy || !brain} onClick={toggleLearning}><span /></button></div><div className="learning-state"><span className={brain?.selfCorrectionEnabled ? 'learning-icon' : 'learning-icon paused'}><Sparkles size={14} /></span><span><strong>Self-correction {brain?.selfCorrectionEnabled ? 'on' : 'paused'}</strong><small>Recent tactics and guardrails influence new scripts.</small></span></div>
         <div className="memory-list"><div className="memory-title"><span className="memory-bullet green" /><strong>Winning formula</strong></div><div className="memory-item">{brain?.winningBlueprint || 'The channel blueprint will be learned from recent video performance before the next Short.'}</div></div>
         <div className="memory-list"><div className="memory-title"><span className="memory-bullet green" /><strong>Winning tactics</strong><span className="memory-count">{brain?.winningTactics.length || 0}</span><button onClick={() => setItemType('tactic')} aria-label="Add winning tactic"><Plus size={15} /></button></div>
