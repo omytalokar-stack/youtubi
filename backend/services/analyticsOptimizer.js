@@ -64,35 +64,66 @@ function scorecardEntry(video) {
   };
 }
 
+export function createOfflinePerformancePatterns(classifiedVideos) {
+  const winners = classifiedVideos.filter((video) => video.classification === 'winner');
+  const underperformers = classifiedVideos.filter((video) => video.classification === 'underperformer');
+  return {
+    winningFormula: winners.length
+      ? 'Relative high performers are recorded; no causal formula is inferred offline.'
+      : 'Insufficient evidence to infer a winning formula from this scorecard.',
+    winningTactic: winners.length
+      ? 'Use the recorded relative winners as examples, without assuming the pattern caused their results.'
+      : 'Keep the opening concrete and align each visual with its spoken beat.',
+    mistakeRule: underperformers.length
+      ? 'Review underperformers against the scorecard; the offline fallback does not infer a cause.'
+      : 'Insufficient evidence to define a mistake rule.',
+    nextVideoStrategy: 'Open with a concrete action, reveal one useful detail per beat, and keep packaging accurate.'
+  };
+}
+
+export async function fetchRecentAnalyticsOrFallback(channelId, fetcher = fetchRecentVideoAnalytics) {
+  try {
+    return await fetcher(channelId, 30);
+  } catch (error) {
+    console.warn(`Recent YouTube analytics unavailable for ${channelId}; continuing with saved channel DNA: ${error.message}`);
+    return [];
+  }
+}
+
 async function extractPatterns(channelId, classifiedVideos) {
   const winners = classifiedVideos.filter((video) => video.classification === 'winner');
   const underperformers = classifiedVideos.filter((video) => video.classification === 'underperformer');
-  const text = await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
-    const ai = createGeminiClient(apiKey);
-    const response = await ai.models.generateContent({
-      model,
-      contents: `You are analyzing performance for YouTube channel ${channelId}. Use only these records and do not claim causation that the sample cannot support. Winners are ranked relative to this channel's recent videos using views/impressions velocity, CTR, average view duration, retention, and likes per view. Return JSON exactly with string fields winningFormula, winningTactic, mistakeRule, and nextVideoStrategy. The formula should describe supported hook, pacing, topic, title, or tag patterns in winners. The mistake rule should describe a supported contrast in underperformers; if there is no supported pattern, explicitly say evidence is insufficient. The next strategy must be a practical next-Short recommendation focused on the opening 3 seconds, completion/rewatch, and accurate CTR packaging, without promising results.\nWinners: ${JSON.stringify(winners.slice(0, 12))}\nUnderperformers: ${JSON.stringify(underperformers.slice(0, 12))}`,
-      config: { responseMimeType: 'application/json', temperature: 0.2 }
+  try {
+    const text = await withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
+      const ai = createGeminiClient(apiKey);
+      const response = await ai.models.generateContent({
+        model,
+        contents: `You are analyzing performance for YouTube channel ${channelId}. Use only these records and do not claim causation that the sample cannot support. Winners are ranked relative to this channel's recent videos using views/impressions velocity, CTR, average view duration, retention, and likes per view. Return JSON exactly with string fields winningFormula, winningTactic, mistakeRule, and nextVideoStrategy. The formula should describe supported hook, pacing, topic, title, or tag patterns in winners. The mistake rule should describe a supported contrast in underperformers; if there is no supported pattern, explicitly say evidence is insufficient. The next strategy must be a practical next-Short recommendation focused on the opening 3 seconds, completion/rewatch, and accurate CTR packaging, without promising results.\nWinners: ${JSON.stringify(winners.slice(0, 12))}\nUnderperformers: ${JSON.stringify(underperformers.slice(0, 12))}`,
+        config: { responseMimeType: 'application/json', temperature: 0.2 }
+      });
+      return response.text || '';
     });
-    return response.text || '';
-  });
-  const result = parseJson(text);
-  for (const field of ['winningFormula', 'winningTactic', 'mistakeRule', 'nextVideoStrategy']) {
-    if (typeof result[field] !== 'string' || !result[field].trim()) {
-      throw new Error(`Gemini returned an incomplete channel performance analysis (${field}).`);
+    const result = parseJson(text);
+    for (const field of ['winningFormula', 'winningTactic', 'mistakeRule', 'nextVideoStrategy']) {
+      if (typeof result[field] !== 'string' || !result[field].trim()) {
+        throw new Error(`Gemini returned an incomplete channel performance analysis (${field}).`);
+      }
     }
+    return result;
+  } catch (error) {
+    console.warn(`Gemini performance analysis unavailable for ${channelId}; using offline scorecard guidance: ${error.message}`);
+    return createOfflinePerformancePatterns(classifiedVideos);
   }
-  return result;
 }
 
 export async function learnChannelPerformance(channelId) {
-  const [profile, recentVideos, loggedVideos] = await Promise.all([
+  const [profile, loggedVideos] = await Promise.all([
     ChannelProfile.findOne({ channelId }).lean(),
-    fetchRecentVideoAnalytics(channelId, 30),
     VideoLog.find({ channelId }).sort({ publishedAt: -1 }).limit(50)
-      .select('videoId hook script title tags').lean()
+      .select('videoId hook script title tags views impressions ctr averageViewDuration retention likes publishedAt').lean()
   ]);
   if (!profile) throw new Error(`Channel profile not found for ${channelId}.`);
+  const recentVideos = await fetchRecentAnalyticsOrFallback(channelId);
   if (!recentVideos.length) return { channelId, scorecard: [], learned: false };
 
   const logsById = new Map(loggedVideos.map((video) => [video.videoId, video]));

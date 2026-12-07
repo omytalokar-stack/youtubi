@@ -5,8 +5,10 @@ import {
   buildNarrationSegments,
   buildSubtitleBeatTimestamps,
   buildWordBeatTimestamps,
+  createOfflineShort,
   findSimilarRecentTopic,
   generateCanvasAnimations,
+  generateScriptWithFallback,
   generateStoryboard,
   generateScriptDraft,
   normalizeScenePrompts,
@@ -47,6 +49,62 @@ const validDraft = (overrides = {}) => {
     ...overrides
   };
 };
+
+test('builds valid non-repeating offline drafts from each Hindi channel DNA pool', () => {
+  for (const profile of [
+    {
+      channelTitle: 'Silent Mind Hindi',
+      niche: 'Stoicism, Overthinking Relief, Mental Peace & Psychology',
+      language: 'Hindi',
+      visualKeywordsPrefix: 'cinematic India',
+      metadataBlueprint: { coreTags: ['मन की शांति'] }
+    },
+    {
+      channelTitle: 'Sanatan Amrit',
+      niche: 'Sanatan Dharma wisdom, Bhagavad Gita teachings, and Lord Shiva & Krishna spiritual motivation',
+      language: 'Hindi',
+      visualKeywordsPrefix: 'devotional India',
+      metadataBlueprint: { coreTags: ['सनातन'] }
+    }
+  ]) {
+    const recentVideos = [];
+    const topics = new Set();
+    for (let index = 0; index < 4; index += 1) {
+      const generated = createOfflineShort(profile, recentVideos);
+      assert.equal(validateCreativeDraft(generated, recentVideos, profile.visualKeywordsPrefix), null);
+      assert.ok(generated.scenes.every((scene) => scene.visualQuery.startsWith(profile.visualKeywordsPrefix)));
+      assert.ok(generated.tags.includes(profile.metadataBlueprint.coreTags[0]));
+      assert.ok(!topics.has(generated.topic));
+      topics.add(generated.topic);
+      recentVideos.push(generated);
+    }
+    assert.equal(topics.size, 4);
+    assert.throws(() => createOfflineShort(profile, recentVideos), /offline .* script pool has no valid unused draft/i);
+  }
+});
+
+test('switches to the offline script pool when every Gemini model and key fails', async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  let offlineCalls = 0;
+  try {
+    const result = await generateScriptWithFallback(
+      async () => { throw Object.assign(new Error('User location is not supported.'), { status: 400 }); },
+      async () => {
+        offlineCalls += 1;
+        return { topic: 'offline Hindi topic' };
+      },
+      'hindi-channel-id',
+      'Hindi'
+    );
+    assert.deepEqual(result, { topic: 'offline Hindi topic' });
+    assert.equal(offlineCalls, 1);
+    assert.match(warnings[0], /offline Hindi channel-DNA pool/);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
 
 test('regenerates an overlong Gemini script before rejecting it', async () => {
   const responses = [

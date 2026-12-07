@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyPerformance } from './analyticsOptimizer.js';
+import {
+  classifyPerformance, createOfflinePerformancePatterns, fetchRecentAnalyticsOrFallback
+} from './analyticsOptimizer.js';
+
+test('keeps script generation unblocked when YouTube analytics quota is unavailable', async () => {
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  try {
+    const videos = await fetchRecentAnalyticsOrFallback('channel-id', async () => {
+      throw new Error('YouTube Search Queries quota exceeded.');
+    });
+    assert.deepEqual(videos, []);
+    assert.match(warnings[0], /continuing with saved channel DNA/);
+    assert.match(warnings[0], /quota exceeded/i);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('produces cautious offline channel guidance without Gemini', () => {
+  const patterns = createOfflinePerformancePatterns([
+    { classification: 'winner' },
+    { classification: 'underperformer' }
+  ]);
+  assert.match(patterns.winningFormula, /no causal formula is inferred/);
+  assert.match(patterns.mistakeRule, /does not infer a cause/);
+  assert.ok(patterns.nextVideoStrategy);
+});
 
 test('classifies recent videos relative to channel views, CTR, retention, and likes', () => {
   const classified = classifyPerformance([

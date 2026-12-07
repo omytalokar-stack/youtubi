@@ -581,6 +581,211 @@ Previous JSON: ${JSON.stringify(result)}`;
   throw new Error('Unable to generate a valid Short draft.');
 }
 
+const OFFLINE_HINDI_DNA_POOL = {
+  mindfulness: [
+    {
+      topic: 'विचारों को बिना जज किए देखना',
+      title: 'मन को देखने का छोटा अभ्यास',
+      hook: 'विचारों को देखो',
+      sentences: [
+        'जब विचार तेज़ दौड़ें, उन्हें रोकने की जगह धीरे से देखना शुरू करो।',
+        'एक शांत साँस लो, और अपने कंधों को बिना जल्दी नीचे आने दो।',
+        'फिर कमरे की तीन आवाज़ें सुनो, जैसे मन को वर्तमान का पता मिलता हो।',
+        'कागज़ पर अगला छोटा काम लिखो, पूरा जीवन सुलझाने का दबाव मत बनाओ।',
+        'जब ध्यान फिर भटके, उसी साँस पर लौटो; शुरुआत हमेशा यहीं से होती है।'
+      ],
+      visuals: [
+        'person observing thoughts beside a quiet night window',
+        'relaxed shoulders during one slow breathing exercise',
+        'rain and a clock heard in a calm room',
+        'small handwritten task card beside a cup of tea',
+        'person looking outside and gently returning attention to breathing'
+      ]
+    },
+    {
+      topic: 'बड़े काम को छोटे कदमों में बाँटना',
+      title: 'काम शुरू करने का आसान तरीका',
+      hook: 'छोटा कदम चुनो',
+      sentences: [
+        'जब काम बहुत बड़ा लगे, पहला कदम लिखकर शुरुआत को छोटा बनाओ।',
+        'फिर पाँच मिनट तय करो, और केवल उसी आसान हिस्से पर ध्यान दो।',
+        'कोई विचार बीच में आए, उसे नोट करो, लेकिन अभी उसका पीछा मत करो।',
+        'छोटा भाग पूरा होने पर अपनी मेहनत मानो, फिर अगला भाग चुनो।',
+        'धीरे बढ़ता काम भी आगे बढ़ता है, इसलिए आज बस शुरुआत दोहराओ।'
+      ],
+      visuals: [
+        'large task broken into a few handwritten steps',
+        'five minute timer beside one simple open notebook',
+        'passing thought written on a separate note card',
+        'completed checklist beside a calm focused person',
+        'small steady footsteps moving toward a clear path'
+      ]
+    },
+    {
+      topic: 'दूसरों से तुलना छोड़कर अपनी दिशा चुनना',
+      title: 'अपनी रफ्तार पहचानने का अभ्यास',
+      hook: 'अपनी दिशा चुनो',
+      sentences: [
+        'दूसरों की रफ्तार देखकर बेचैनी हो, तो अपनी आज की दिशा फिर देखो।',
+        'कल की तुलना छोड़ो, और अपने पिछले छोटे प्रयास को साफ़ याद करो।',
+        'एक ऐसी आदत चुनो, जिसे व्यस्त दिन में भी आसानी से निभा सको।',
+        'उसे कैलेंडर पर चिन्हित करो, ताकि प्रगति आँखों के सामने दिखाई दे।',
+        'कुछ दिन छूट जाएँ, तो नई शुरुआत करो; एक विराम पूरी कहानी नहीं।'
+      ],
+      visuals: [
+        'two different walking paths with one person choosing their route',
+        'old notebook showing a small completed personal effort',
+        'simple daily habit reminder on a clean desk',
+        'calendar with one modest habit marked clearly',
+        'person restarting a calm walk after a short pause'
+      ]
+    },
+    {
+      topic: 'रात की चिंता को सुबह तक स्थगित करना',
+      title: 'रात के विचारों को जगह दो',
+      hook: 'चिंता को लिखो',
+      sentences: [
+        'रात में चिंता उभरे, तो उसे कागज़ पर उतारकर मन को थोड़ी जगह दो।',
+        'एक पंक्ति में लिखो, तुम्हें किस बात का उत्तर अभी चाहिए।',
+        'दूसरी पंक्ति में लिखो, कौन सी बात सुबह तक प्रतीक्षा कर सकती है।',
+        'कागज़ बंद करके, अपनी साँस की धीमी आवाज़ पर ध्यान वापस लाओ।',
+        'आराम से सोने की तैयारी करो, सुबह तुम्हें नया समय और दृष्टि मिलेगी।'
+      ],
+      visuals: [
+        'person writing evening thoughts beside a warm bedside lamp',
+        'one short unanswered question written on a bedside page',
+        'second notebook line marked for a calm morning review',
+        'closed journal beside a person taking one quiet breath',
+        'soft sunrise through a bedroom window and fresh morning light'
+      ]
+    }
+  ],
+  spiritual: [
+    {
+      topic: 'कर्म पर ध्यान और परिणाम को स्वीकारना',
+      title: 'कर्म पर ध्यान रखने की सीख',
+      hook: 'कर्म पर ध्यान',
+      sentences: [
+        'गीता की एक सीख हमें अपने प्रयास पर ध्यान देना याद दिलाती है।',
+        'सुबह ऐसा छोटा काम चुनो, जिसे पूरी ईमानदारी से पूरा कर सको।',
+        'प्रशंसा मिले तो आभार रखो, और आलोचना आए तो सीख खोजो।',
+        'दिन ढले, देखो तुम्हारा निर्णय तुम्हारे चुने हुए मूल्यों के करीब रहा।',
+        'कल फिर एक सही कर्म चुनो, अभ्यास नई सुबह से शुरू होता है।'
+      ],
+      visuals: [
+        'open Bhagavad Gita beside a quiet sunrise lamp',
+        'person beginning one careful piece of morning work',
+        'balanced notes of gratitude and constructive feedback',
+        'evening reflection beside a handwritten values list',
+        'fresh sunrise and a person choosing a purposeful first step'
+      ]
+    },
+    {
+      topic: 'कृतज्ञता को सेवा में बदलना',
+      title: 'कृतज्ञता को छोटे कर्म में बदलो',
+      hook: 'सेवा से शुरुआत',
+      sentences: [
+        'पूजा के बाद एक क्षण ठहरो, और आज के अपने संकल्प को याद करो।',
+        'कृतज्ञता को किसी छोटे, सच्चे व्यवहार में बदलने का निश्चय मन में करो।',
+        'किसी की सहायता चुपचाप करो, फिर प्रशंसा की प्रतीक्षा करने से बचो।',
+        'रात को विचारो, आज किस फैसले में धैर्य और करुणा साथ रहे।',
+        'अगली सुबह फिर वही मूल्य चुनो, क्योंकि अभ्यास हर दिन नया होता है।'
+      ],
+      visuals: [
+        'person pausing quietly after prayer beside a small lamp',
+        'gratitude note beside a simple act of kindness',
+        'quietly helping a neighbor carry a small basket',
+        'evening journal beside a calm thoughtful face',
+        'morning light falling across a fresh blank intention card'
+      ]
+    },
+    {
+      topic: 'करुणा को रोज़ की बातचीत में अपनाना',
+      title: 'करुणा को बातचीत में जगह दो',
+      hook: 'पहले ध्यान से सुनो',
+      sentences: [
+        'मंत्र का भाव समझो, फिर उसे अपने रोज़ के व्यवहार से जोड़कर देखो।',
+        'यदि वह भाव करुणा सिखाए, आज किसी एक बातचीत में उसे जगह दो।',
+        'उत्तर देने से पहले सुनो, और अपनी बात को सरल तथा सम्मानजनक रखो।',
+        'दिन के बाद सोचो, कहाँ तुम्हारा व्यवहार तुम्हारे चुने हुए आदर्श से मिला।',
+        'कल फिर अभ्यास करो, क्योंकि अच्छे विचार रोज़ के कर्मों से मजबूत होते हैं।'
+      ],
+      visuals: [
+        'person reflecting quietly on the meaning of a mantra',
+        'two people sharing a calm compassionate conversation',
+        'one person listening attentively before responding',
+        'journal comparing a daily choice with personal values',
+        'small green plant growing beside a daily practice notebook'
+      ]
+    },
+    {
+      topic: 'धैर्य को साधना का हिस्सा मानना',
+      title: 'धैर्य से मन को ठहराओ',
+      hook: 'धैर्य भी साधना',
+      sentences: [
+        'शिव की शांत छवि देखकर, अपने भीतर के शोर को पहचानने का अभ्यास करो।',
+        'हर चिंता का उत्तर तुरंत नहीं मिलता; कुछ बातों को समय देना पड़ता है।',
+        'अपने नियंत्रण में जो छोटा काम है, उसे श्रद्धा और धैर्य से पूरा करो।',
+        'परिणाम की जल्दी छोड़कर, आज के सही प्रयास को सम्मान देना सीखो।',
+        'कल फिर शांति से शुरुआत करना, क्योंकि धैर्य भी साधना का हिस्सा है।'
+      ],
+      visuals: [
+        'peaceful Shiva artwork beside a person sitting quietly',
+        'slowly settling water reflecting a patient sunrise',
+        'hands carefully completing one small meaningful task',
+        'person appreciating steady effort instead of a distant result',
+        'calm morning meditation with soft light and an open path'
+      ]
+    }
+  ]
+};
+
+function isSpiritualChannel(profile) {
+  return /sanatan|dharma|gita|shiva|krishna|spiritual/i.test(
+    `${profile.channelTitle || ''} ${profile.niche || ''}`
+  );
+}
+
+export function createOfflineShort(profile, recentVideos = []) {
+  if (!['Hindi', 'Hinglish'].includes(profile.language)) {
+    throw new Error(`Offline script generation is not configured for ${profile.language || 'this language'}.`);
+  }
+  const dna = isSpiritualChannel(profile) ? 'spiritual' : 'mindfulness';
+  let lastIssue = '';
+  for (const entry of OFFLINE_HINDI_DNA_POOL[dna]) {
+    const result = {
+      hook: entry.hook,
+      topic: entry.topic,
+      title: entry.title,
+      script: entry.sentences.join(' '),
+      loopEnding: entry.sentences.at(-1),
+      description: `${entry.topic} पर एक छोटा, मौलिक विचार और अभ्यास।`,
+      tags: [...(profile.metadataBlueprint?.coreTags || [])],
+      subtitleBeats: [...entry.sentences],
+      scenes: entry.sentences.map((sentence, index) => ({
+        sentence,
+        visualQuery: [profile.visualKeywordsPrefix, entry.visuals[index]].filter(Boolean).join(', '),
+        action: entry.visuals[index],
+        motion: 'The subject moves gently through a clear, focused frame.',
+        camera: 'A slow, steady vertical tracking shot.',
+        lighting: 'Soft, high-contrast natural light.'
+      }))
+    };
+    lastIssue = validateCreativeDraft(result, recentVideos, profile.visualKeywordsPrefix);
+    if (!lastIssue) return result;
+  }
+  throw new Error(`Offline ${dna} script pool has no valid unused draft: ${lastIssue}`);
+}
+
+export async function generateScriptWithFallback(generateGeminiDraft, generateOfflineDraft, channelId, language) {
+  try {
+    return await generateGeminiDraft();
+  } catch (error) {
+    console.warn(`Gemini script generation failed for ${channelId}; using the offline ${language} channel-DNA pool: ${error.message}`);
+    return generateOfflineDraft();
+  }
+}
+
 export async function generateShort(channelId, { onWriting } = {}) {
   await learnChannelPerformance(channelId);
   onWriting?.();
@@ -618,18 +823,23 @@ Historical performance scorecard (winners and underperformers): ${JSON.stringify
 Next-video strategy: ${nextVideoStrategy || 'Open in motion, reveal a new specific detail in every beat, and make the last sentence loop naturally to the opening.'}.
 Engineer a fast opening and clear curiosity progression for retention, a natural loop for completion/replay, and accurate channel-specific packaging. Do not promise performance, imitate another creator, or make unsupported claims.
 Do not invent channel analytics or claim unsupported facts.`;
-  const result = await generateScriptDraft(prompt, async (draftPrompt) => {
-    return withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
-      const ai = createGeminiClient(apiKey);
-      const response = await ai.models.generateContent({
-        model,
-        contents: draftPrompt,
-        config: { responseMimeType: 'application/json', temperature: 0.8 }
+  const result = await generateScriptWithFallback(
+    () => generateScriptDraft(prompt, async (draftPrompt) => {
+      return withGeminiModels(GEMINI_TEXT_MODELS, async (apiKey, model) => {
+        const ai = createGeminiClient(apiKey);
+        const response = await ai.models.generateContent({
+          model,
+          contents: draftPrompt,
+          config: { responseMimeType: 'application/json', temperature: 0.8 }
+        });
+        return response.text || '';
       });
-      return response.text || '';
-    });
-  }, (result, options) =>
-    validateCreativeDraft(result, recentVideos, profile.visualKeywordsPrefix, options));
+    }, (result, options) =>
+      validateCreativeDraft(result, recentVideos, profile.visualKeywordsPrefix, options)),
+    () => createOfflineShort(profile, recentVideos),
+    channelId,
+    profile.language
+  );
   if (typeof result.script !== 'string' || !result.hook || !result.title || !Array.isArray(result.tags)) {
     throw new Error('Gemini returned an incomplete script.');
   }
