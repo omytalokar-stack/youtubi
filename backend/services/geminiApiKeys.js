@@ -123,7 +123,7 @@ function shouldRetryKey(error) {
 }
 
 function shouldRetryModel(error) {
-  return !isFailedPrecondition(error) && shouldRetryKey(error);
+  return !isFailedPrecondition(error) && !isInvalidApiKey(error) && shouldRetryKey(error);
 }
 
 function shouldBackoff(error) {
@@ -169,6 +169,7 @@ export function sanitizeGeminiError(error) {
       ...(error.cause?.message !== undefined ? { message: redactGeminiSecrets(error.cause.message) } : {})
     };
   }
+  if (error?.geminiKeyFailoverExhausted === true) safeError.geminiKeyFailoverExhausted = true;
   return safeError;
 }
 
@@ -227,13 +228,12 @@ export async function withGeminiKey(operation, attempts, { logFailure = true } =
         throw sanitizeGeminiError(error);
       }
       putKeyOnCooldown(key, error);
-      if (shouldBackoff(error) && attempt + 1 < maxAttempts) {
-        await delay(statusCode(error) === 429 ? rateLimitBackoffMs : retryBackoffMs);
-      }
     }
   }
   if (lastError && logFailure) logGeminiRequestError('Gemini key rotation exhausted', lastError);
-  throw sanitizeGeminiError(lastError || new Error('Gemini request failed.'));
+  const safeError = sanitizeGeminiError(lastError || new Error('Gemini request failed.'));
+  if (lastError && maxAttempts === keys.length) safeError.geminiKeyFailoverExhausted = true;
+  throw safeError;
 }
 
 export async function withGeminiModels(models, operation) {

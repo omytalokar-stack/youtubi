@@ -473,7 +473,7 @@ async function saveRunStatusSafely(recordRun, channelId, run, phase) {
 function isTransientScheduledError(error) {
   const status = Number(error?.status ?? error?.response?.status ?? error?.code);
   const message = `${typeof error === 'string' ? error : error?.name || ''} ${error?.message || ''} ${error?.code || ''} ${error?.cause?.code || ''} ${error?.cause?.message || ''}`.toLowerCase();
-  return [429, 500, 502, 503, 504].includes(status) ||
+  return error?.geminiKeyFailoverExhausted === true || [429, 500, 502, 503, 504].includes(status) ||
     /resource_exhausted|quota|rate limit|retryable http error|temporarily unavailable|timeout|timed out|econnreset|etimedout|eai_again|enotfound|econnrefused|econnaborted|ehostunreach|epipe|und_err_(?:connect|headers|body)_timeout|aborterror|socket hang up|network error|fetch failed|exception\s+sending request|sending request|no audio|incomplete channel performance analysis|invalid video keywords|generated short failed validation/.test(message);
 }
 

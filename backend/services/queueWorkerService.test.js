@@ -536,6 +536,41 @@ test('temporary provider failures remain queued for the 10-second scheduled work
   assert.ok(persisted.at(-1).run.nextAttemptAt <= new Date(now.getTime() + SCHEDULE_RETRY_BASE_MS + 1000));
 });
 
+test('exhausted Gemini key failover remains queued for scheduled retry on 400 and 403', async (t) => {
+  const originalFind = ChannelProfile.find;
+  const channelId = `UC${'g'.repeat(22)}`;
+  const now = new Date();
+  const persisted = [];
+  const publishTimeIst = getIstSchedule(now).timeIst;
+  ChannelProfile.find = () => ({
+    lean: async () => [{
+      channelId,
+      autoPublishEnabled: true,
+      publishTimeIst,
+      lastAutoPublishedDateIst: '',
+      automation: { omes: { enabled: false } }
+    }]
+  });
+  t.after(() => { ChannelProfile.find = originalFind; });
+
+  for (const [status, code] of [[400, 'FAILED_PRECONDITION'], [403, 'PERMISSION_DENIED']]) {
+    const error = Object.assign(
+      new Error('All configured Gemini API keys failed.'),
+      { status, code, geminiKeyFailoverExhausted: true }
+    );
+    const result = await runScheduledTrigger({
+      now,
+      recordRun: async (id, run) => persisted.push({ id, run }),
+      publish: async () => { throw error; }
+    });
+
+    assert.equal(result.results[0].retryQueued, true);
+    assert.equal(persisted.at(-1).run.status, 'queued');
+    assert.match(persisted.at(-1).run.reason, /retrying automatically/);
+    assert.ok(persisted.at(-1).run.nextAttemptAt > now);
+  }
+});
+
 test('routes due OMES channels to optimization instead of native video generation', async (t) => {
   const originalFind = ChannelProfile.find;
   const channelId = `UC${'m'.repeat(22)}`;

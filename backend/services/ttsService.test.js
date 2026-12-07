@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import {
-  fitVoiceoverDuration, generateTtsAudio, generateVoiceoverWithFallback, sanitizeNarrationText
+  fitVoiceoverDuration, generateTtsAudio, sanitizeNarrationText
 } from './ttsService.js';
 import { probeAudioDuration } from './renderService.js';
 
@@ -50,34 +50,19 @@ test('sends only the supplied script text to TTS, without title metadata', async
   assert.notEqual(ttsInput, `${title} ${script}`);
 });
 
-test('uses the offline voice provider after Gemini TTS fails', async () => {
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (message) => warnings.push(message);
-  let offlineCalls = 0;
-  try {
-    const result = await generateVoiceoverWithFallback(
-      async () => { throw new Error('Gemini FAILED_PRECONDITION.'); },
-      async () => {
-        offlineCalls += 1;
-        return { audioPath: 'offline-voice.mp3', durationSeconds: 12 };
-      }
-    );
-    assert.deepEqual(result, { audioPath: 'offline-voice.mp3', durationSeconds: 12 });
-    assert.equal(offlineCalls, 1);
-    assert.match(warnings[0], /local eSpeak-NG/);
-  } finally {
-    console.warn = originalWarn;
-  }
-});
-
-test('surfaces an explicit failure when both Gemini and offline TTS fail', async () => {
+test('fails closed when Gemini TTS exhausts its configured keys', async () => {
+  const providerError = Object.assign(
+    new Error('User location is not supported for the API use.'),
+    { status: 400, code: 'FAILED_PRECONDITION', geminiKeyFailoverExhausted: true }
+  );
   await assert.rejects(
-    generateVoiceoverWithFallback(
-      async () => { throw new Error('Gemini unavailable.'); },
-      async () => { throw new Error('spawn espeak-ng ENOENT'); }
-    ),
-    /Gemini TTS and local eSpeak-NG both failed.*spawn espeak-ng ENOENT/
+    generateTtsAudio('Narration', 'Hindi', async () => { throw providerError; }),
+    (error) => {
+      assert.equal(error.status, 400);
+      assert.equal(error.code, 'FAILED_PRECONDITION');
+      assert.equal(error.geminiKeyFailoverExhausted, true);
+      return true;
+    }
   );
 });
 

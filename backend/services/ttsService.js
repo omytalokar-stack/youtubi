@@ -97,22 +97,6 @@ export async function generateTtsAudio(script, language, generateResponse, wait 
   throw sanitizeGeminiError(error);
 }
 
-export async function generateVoiceoverWithFallback(generateGeminiVoiceover, generateOfflineVoiceover) {
-  try {
-    return await generateGeminiVoiceover();
-  } catch (geminiError) {
-    console.warn(`Gemini TTS failed; falling back to local eSpeak-NG: ${geminiError.message}`);
-    try {
-      return await generateOfflineVoiceover();
-    } catch (offlineError) {
-      throw new Error(
-        `Gemini TTS and local eSpeak-NG both failed; upload cannot continue: ${offlineError.message}`,
-        { cause: offlineError }
-      );
-    }
-  }
-}
-
 function createPcmWav(data, rate) {
   const header = Buffer.alloc(44);
   header.write('RIFF', 0); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8);
@@ -143,49 +127,25 @@ async function convertWavToVoiceover(wav, jobDir, signal) {
   }
 }
 
-function espeakVoiceForLanguage(language) {
-  return {
-    Hindi: 'hi',
-    Hinglish: 'hi',
-    Marathi: 'mr',
-    English: 'en'
-  }[language] || 'en';
-}
-
 export async function generateVoiceover(script, language, jobDir, signal) {
   const wav = path.join(jobDir, 'voiceover.wav');
-  const offlineWav = path.join(jobDir, 'voiceover-espeak.wav');
-  return generateVoiceoverWithFallback(
-    async () => {
-      const { data, mimeType } = await generateTtsAudio(script, language, (narration, requestedLanguage) =>
-        withGeminiKey(async (apiKey) => {
-          const ai = createGeminiClient(apiKey);
-          return ai.models.generateContent({
-            model: process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts',
-            contents: [{ parts: [{ text: `Read this ${requestedLanguage} YouTube Short script clearly and expressively:\n${narration}` }] }],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }
-            }
-          });
-        }, undefined, { logFailure: false }));
-      const rate = Number(mimeType.match(/rate=(\d+)/)?.[1] || 24000);
-      try {
-        await fs.writeFile(wav, createPcmWav(data, rate));
-        return await convertWavToVoiceover(wav, jobDir, signal);
-      } finally {
-        await fs.rm(wav, { force: true });
-      }
-    },
-    async () => {
-      try {
-        await execFileAsync(process.env.ESPEAK_NG_PATH || 'espeak-ng', [
-          '-v', espeakVoiceForLanguage(language), '-s', '145', '-w', offlineWav, script
-        ], { timeout: 30_000, maxBuffer: 1024 * 1024, signal });
-        return await convertWavToVoiceover(offlineWav, jobDir, signal);
-      } finally {
-        await fs.rm(offlineWav, { force: true });
-      }
-    }
-  );
+  const { data, mimeType } = await generateTtsAudio(script, language, (narration, requestedLanguage) =>
+    withGeminiKey(async (apiKey) => {
+      const ai = createGeminiClient(apiKey);
+      return ai.models.generateContent({
+        model: process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts',
+        contents: [{ parts: [{ text: `Read this ${requestedLanguage} YouTube Short script clearly and expressively:\n${narration}` }] }],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }
+        }
+      });
+    }, undefined, { logFailure: false }));
+  const rate = Number(mimeType.match(/rate=(\d+)/)?.[1] || 24000);
+  try {
+    await fs.writeFile(wav, createPcmWav(data, rate));
+    return await convertWavToVoiceover(wav, jobDir, signal);
+  } finally {
+    await fs.rm(wav, { force: true });
+  }
 }

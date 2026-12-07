@@ -22,9 +22,9 @@ test('configures the requested model cascade and 25-second Gemini HTTP timeout',
   assert.equal(GEMINI_HTTP_TIMEOUT_MS, 25_000);
 });
 
-test('withGeminiKey rotates keys and retries 404, 429, and 503 responses', async () => {
+test('withGeminiKey rotates keys and retries 404, 403, 429, and 503 responses', async () => {
   resetGeminiKeyStateForTests();
-  for (const status of [404, 429, 503]) {
+  for (const status of [404, 403, 429, 503]) {
     resetGeminiKeyStateForTests();
     const seenKeys = [];
     let call = 0;
@@ -119,6 +119,7 @@ test('withGeminiKey returns the final FAILED_PRECONDITION after all keys fail', 
     (error) => {
       assert.equal(error.status, 400);
       assert.equal(error.code, 'FAILED_PRECONDITION');
+      assert.equal(error.geminiKeyFailoverExhausted, true);
       assert.match(error.message, /User location is not supported/);
       return true;
     }
@@ -145,6 +146,7 @@ test('withGeminiModels stops model fallback after every key returns FAILED_PRECO
     (error) => {
       assert.equal(error.status, 400);
       assert.equal(error.code, 'FAILED_PRECONDITION');
+      assert.equal(error.geminiKeyFailoverExhausted, true);
       assert.match(error.message, /User location is not supported/);
       return true;
     }
@@ -179,13 +181,14 @@ test('discovers numbered and listed keys in order, filtering duplicates and plac
   }
   Object.assign(process.env, {
     GEMINI_API_KEY: ' main-key ',
-    GEMINI_API_KEY_1: ' numbered-one ',
-    GEMINI_API_KEY_2: 'main-key',
-    GEMINI_API_KEY_3: 'YOUR_GEMINI_API_KEY',
-    GEMINI_API_KEY_4: '',
+    GEMINI_API_KEY_2: 'numbered-two',
+    GEMINI_API_KEY_3: 'numbered-three',
+    GEMINI_API_KEY_4: 'numbered-four',
     GEMINI_API_KEY_5: 'numbered-five',
-    GEMINI_API_KEY_11: 'numbered-eleven',
-    GEMINI_API_KEYS: 'listed-one, placeholder\n listed-two \n numbered-one'
+    GEMINI_API_KEY_6: 'numbered-six',
+    GEMINI_API_KEY_7: 'numbered-seven',
+    GEMINI_API_KEY_10: 'numbered-ten',
+    GEMINI_API_KEYS: 'listed-one, placeholder\n listed-two \n numbered-two'
   });
   resetGeminiKeyStateForTests();
   t.after(() => {
@@ -197,11 +200,53 @@ test('discovers numbered and listed keys in order, filtering duplicates and plac
   });
 
   const seenKeys = [];
-  for (let index = 0; index < 6; index += 1) {
+  for (let index = 0; index < 10; index += 1) {
     seenKeys.push(await withGeminiKey(async (key) => key));
   }
   assert.deepEqual(seenKeys, [
-    'main-key', 'numbered-one', 'numbered-five', 'numbered-eleven', 'listed-one', 'listed-two'
+    'main-key', 'numbered-two', 'numbered-three', 'numbered-four', 'numbered-five',
+    'numbered-six', 'numbered-seven', 'numbered-ten', 'listed-one', 'listed-two'
+  ]);
+});
+
+test('rotates through GEMINI_API_KEY and numbered keys 2 through 7 before succeeding', async (t) => {
+  const originalEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      name === 'GEMINI_API_KEY' || name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY_\d+$/.test(name)
+    )
+  );
+  for (const name of Object.keys(process.env)) {
+    if (name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY(?:_\d+)?$/.test(name)) delete process.env[name];
+  }
+  Object.assign(process.env, {
+    GEMINI_API_KEY: 'rotation-key-one',
+    GEMINI_API_KEY_2: 'rotation-key-two',
+    GEMINI_API_KEY_3: 'rotation-key-three',
+    GEMINI_API_KEY_4: 'rotation-key-four',
+    GEMINI_API_KEY_5: 'rotation-key-five',
+    GEMINI_API_KEY_6: 'rotation-key-six',
+    GEMINI_API_KEY_7: 'rotation-key-seven'
+  });
+  resetGeminiKeyStateForTests();
+  t.after(() => {
+    for (const name of Object.keys(process.env)) {
+      if (name === 'GEMINI_API_KEYS' || /^GEMINI_API_KEY(?:_\d+)?$/.test(name)) delete process.env[name];
+    }
+    Object.assign(process.env, originalEnvironment);
+    resetGeminiKeyStateForTests();
+  });
+
+  const seenKeys = [];
+  const result = await withGeminiKey(async (key) => {
+    seenKeys.push(key);
+    if (seenKeys.length < 7) throw Object.assign(new Error('Quota exhausted'), { status: 429 });
+    return 'recovered';
+  }, undefined, { logFailure: false });
+
+  assert.equal(result, 'recovered');
+  assert.deepEqual(seenKeys, [
+    'rotation-key-one', 'rotation-key-two', 'rotation-key-three', 'rotation-key-four',
+    'rotation-key-five', 'rotation-key-six', 'rotation-key-seven'
   ]);
 });
 
