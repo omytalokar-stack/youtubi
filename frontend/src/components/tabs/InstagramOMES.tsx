@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Check, Clock3, ExternalLink, Instagram, LoaderCircle, LockKeyhole, LogOut, Save, Sparkles, UploadCloud } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { ArrowLeft, Check, ExternalLink, Eye, Heart, Instagram, LoaderCircle, LockKeyhole, LogOut, Save, Settings2, Trash2, UploadCloud, Users } from 'lucide-react';
 import { API_URL, api } from '../../lib/api';
 import { useApp } from '../../context/AppContext';
 
@@ -35,6 +35,15 @@ type InstagramReel = {
   error?: string;
   createdAt: string;
 };
+type InstagramInsights = {
+  followersTotal: number | null;
+  followersGained: number | null;
+  latestReel: { views: number | null; likes: number | null };
+  reels: Record<string, { views: number | null; likes: number | null }>;
+  unavailableMetrics?: Record<string, string>;
+};
+type InstagramView = 'queue' | 'rules' | 'history';
+type QueueFilter = 'all' | 'pending' | 'failed';
 
 const emptyDna = {
   niche: '',
@@ -62,10 +71,19 @@ export function InstagramOMES() {
   const [publishingId, setPublishingId] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [view, setView] = useState<InstagramView>('queue');
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+  const [insights, setInsights] = useState<InstagramInsights | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsError, setInsightsError] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+  const insightsRequestId = useRef(0);
 
   const account = useMemo(() => accounts.find((item) => item.instagramAccountId === accountId), [accounts, accountId]);
   const activeReels = useMemo(() => reels.filter((reel) => reel.accountId === account?._id), [reels, account]);
-  const stagedReels = activeReels.filter((reel) => reel.status !== 'published');
+  const queueReels = activeReels.filter((reel) => ['staged', 'optimizing', 'failed'].includes(reel.status));
+  const filteredQueue = queueReels.filter((reel) => queueFilter === 'all' ||
+    (queueFilter === 'pending' ? ['staged', 'optimizing'].includes(reel.status) : reel.status === 'failed'));
   const publishedReels = activeReels.filter((reel) => reel.status === 'published');
 
   const refresh = useCallback(async () => {
@@ -79,6 +97,29 @@ export function InstagramOMES() {
       ? current
       : connected[0]?.instagramAccountId || '');
   }, []);
+
+  const loadInsights = useCallback(async () => {
+    const requestId = ++insightsRequestId.current;
+    if (!accountId) {
+      setInsights(null);
+      setInsightsError('');
+      setInsightsLoading(false);
+      return;
+    }
+    setInsightsLoading(true);
+    setInsightsError('');
+    try {
+      const query = `?accountId=${encodeURIComponent(accountId)}`;
+      const result = await api<InstagramInsights>(`/instagram/insights${query}`, undefined, { forceRefresh: true });
+      if (requestId === insightsRequestId.current) setInsights(result);
+    } catch (error) {
+      if (requestId === insightsRequestId.current) {
+        setInsightsError(error instanceof Error ? error.message : 'Could not load Instagram insights.');
+      }
+    } finally {
+      if (requestId === insightsRequestId.current) setInsightsLoading(false);
+    }
+  }, [accountId]);
 
   useEffect(() => {
     api<{ authenticated: boolean }>('/instagram/session').then(({ authenticated }) => {
@@ -94,6 +135,11 @@ export function InstagramOMES() {
     if (!sessionReady || !authorized) return;
     refresh().catch((error) => setNotice(error instanceof Error ? error.message : 'Could not load Instagram accounts.'));
   }, [authorized, refresh, sessionReady, setNotice]);
+
+  useEffect(() => {
+    if (!sessionReady || !authorized) return;
+    loadInsights();
+  }, [authorized, loadInsights, sessionReady]);
 
   useEffect(() => {
     if (!account) {
@@ -229,12 +275,27 @@ export function InstagramOMES() {
         { method: 'POST', body: JSON.stringify({}) }
       );
       await refresh();
+      await loadInsights();
       setNotice(result.publishedUrl ? `Reel published: ${result.publishedUrl}` : 'Reel published successfully.');
     } catch (error) {
       await refresh().catch(() => undefined);
       setNotice(error instanceof Error ? error.message : 'Could not optimize and publish this Reel.');
     } finally {
       setPublishingId('');
+    }
+  }
+
+  async function removeReel(reel: InstagramReel) {
+    if (!window.confirm(`Remove "${reel.filename}" and delete its staged video?`)) return;
+    setDeletingId(reel._id);
+    try {
+      await api(`/instagram/reels/${encodeURIComponent(reel._id)}`, { method: 'DELETE' });
+      await refresh();
+      setNotice('Reel and staged video removed.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not remove this Reel.');
+    } finally {
+      setDeletingId('');
     }
   }
 
@@ -258,16 +319,27 @@ export function InstagramOMES() {
   return <div className="page-stack instagram-page">
     <div className="page-heading-row">
       <div>
+        <button className="button button-secondary instagram-view-button" onClick={() => setView(view === 'rules' ? 'queue' : 'rules')}>
+          {view === 'rules' ? <><ArrowLeft size={14} /> Back to Queue</> : <><Settings2 size={14} /> SEO &amp; Rules</>}
+        </button>
         <div className="eyebrow"><span className="eyebrow-line" /> INSTAGRAM OMES & REELS ALGORITHM ENGINE</div>
-        <h1>Make every Reel ready to publish<span className="heading-period">.</span></h1>
-        <p className="page-subtitle">A dedicated Instagram workflow. Your YouTube Channel DNA and OMES remain separate.</p>
+        <h1>{view === 'rules' ? 'SEO & publishing rules' : view === 'history' ? 'Published Reel history' : 'Make every Reel ready to publish'}<span className="heading-period">.</span></h1>
+        <p className="page-subtitle">{view === 'rules' ? 'Set the account voice, hashtags, and publishing schedule for your Reels.' : 'A dedicated Instagram workflow. Your YouTube Channel DNA and OMES remain separate.'}</p>
       </div>
       <div className="instagram-header-actions"><div className="channel-lock"><Instagram size={15} /> INSTAGRAM ONLY</div><button className="button button-secondary" onClick={lock}><LogOut size={14} /> Lock session</button></div>
     </div>
 
-    <section className="panel form-panel instagram-panel">
+    <section className="instagram-stats-grid" aria-label="Instagram account insights">
+      <InsightCard icon={<Users size={16} />} label="Total followers" value={formatMetric(insights?.followersTotal)} loading={insightsLoading} />
+      <InsightCard icon={<Users size={16} />} label="Followers gained · 7 days" value={formatSignedMetric(insights?.followersGained)} loading={insightsLoading} />
+      <InsightCard icon={<Eye size={16} />} label="Latest Reel views" value={formatMetric(insights?.latestReel.views)} loading={insightsLoading} />
+      <InsightCard icon={<Heart size={16} />} label="Latest Reel likes" value={formatMetric(insights?.latestReel.likes)} loading={insightsLoading} />
+      {insightsError && <div className="instagram-insights-error" role="status">{insightsError}<button className="button button-secondary" onClick={loadInsights}>Retry</button></div>}
+    </section>
+
+    {view === 'rules' ? <section className="panel form-panel instagram-panel">
       <div className="section-heading">
-        <div><span className="section-kicker">01 — INSTAGRAM ACCOUNT & ALGORITHM DNA</span><h2>Account voice and publishing rules</h2></div>
+        <div><span className="section-kicker">01 — INSTAGRAM ACCOUNT &amp; ALGORITHM DNA</span><h2>Account voice and publishing rules</h2></div>
         <span className="locked-badge"><LockKeyhole size={12} /> ACCOUNT SCOPED</span>
       </div>
       <div className="instagram-connect-row">
@@ -292,67 +364,76 @@ export function InstagramOMES() {
         </div>
         <div className="form-actions instagram-actions"><span className="save-hint">{account.enabled && <><Check size={14} /> Scheduled publishing enabled</>}</span><button className="button button-primary" disabled={saving}>{saving ? 'Saving…' : <><Save size={15} /> Save Instagram DNA</>}</button></div>
       </form>}
-    </section>
-
-    <section className="panel form-panel instagram-panel">
-      <div className="section-heading">
-        <div><span className="section-kicker">02 — RAW REEL STAGING (NO TITLE/CAPTION NEEDED)</span><h2>Queue an uncaptioned video</h2></div>
-        <span className="timezone-badge"><UploadCloud size={13} /> MP4 · NO METADATA REQUIRED</span>
+    </section> : view === 'history' ? <section className="panel form-panel instagram-panel">
+      <div className="instagram-list-heading">
+        <div><span className="section-kicker">PUBLISHED REELS</span><h2>Publishing history <span className="small-muted">({publishedReels.length})</span></h2></div>
+        <button className="button button-secondary" onClick={() => setView('queue')}><ArrowLeft size={14} /> Back to Queue</button>
       </div>
-      <form className="instagram-stage-form" onSubmit={stageReel}>
-        <label className={`instagram-dropzone ${selectedFile ? 'has-file' : ''}`}>
-          <input type="file" accept="video/mp4,.mp4" onChange={chooseFile} disabled={!account || staging} />
-          <span className="instagram-drop-icon"><UploadCloud size={20} /></span>
-          <strong>{selectedFile ? selectedFile.name : 'Choose a raw Reel MP4 or browse'}</strong>
-          <small>{selectedFile ? `${(selectedFile.size / 1024 / 1024).toFixed(1)} MB · staged without a caption` : 'MP4 upload up to 500 MB. No title, caption, or hashtags needed.'}</small>
-        </label>
-        <div className="instagram-url-row"><span>OR</span><label className="field"><span>Public HTTPS video URL</span><input type="url" value={videoUrl} onChange={(event) => { setVideoUrl(event.target.value); setSelectedFile(null); }} placeholder="https://your-public-host/reel.mp4" disabled={!account || staging} /></label></div>
-        <div className="form-actions instagram-actions"><span className="save-hint">{stagedReels.length ? `${stagedReels.length} Reel${stagedReels.length === 1 ? '' : 's'} staged` : 'Your staged queue is empty'}</span><button className="button button-primary" disabled={!account || staging}>{staging ? <><LoaderCircle size={14} className="spin" /> Staging…</> : <><UploadCloud size={15} /> Stage raw Reel</>}</button></div>
-      </form>
-      <div className="instagram-reel-list">
-        {stagedReels.length ? stagedReels.map((reel) => <ReelCard key={reel._id} reel={reel} account={account} publishing={publishingId === reel._id} onPublish={() => optimizeAndPublish(reel)} />) :
-          <div className="instagram-empty"><span className="empty-icon"><UploadCloud size={17} /></span><strong>Nothing in the staging queue yet</strong><span>Add a raw Reel to generate its algorithm package when you’re ready.</span></div>}
-      </div>
-    </section>
-
-    <section className="panel form-panel instagram-panel">
-      <div className="section-heading">
-        <div><span className="section-kicker">03 — INSTAGRAM REELS ALGORITHM BLUEPRINT & LIVE STATUS</span><h2>Generated blueprint and recent publishing</h2></div>
-        <span className="timezone-badge"><Clock3 size={13} /> IST WINDOWS</span>
-      </div>
-      <div className="instagram-blueprints">
-        {activeReels.filter((reel) => reel.algorithmPackage?.hook).slice(0, 3).map((reel) => <BlueprintCard key={reel._id} reel={reel} />)}
-        {!activeReels.some((reel) => reel.algorithmPackage?.hook) && <div className="instagram-empty"><span className="empty-icon"><Sparkles size={17} /></span><strong>Algorithm blueprint appears here</strong><span>Optimize a staged Reel to preview its hook, caption, hashtag set, and recommended window.</span></div>}
-      </div>
-      <div className="instagram-history-heading"><span className="section-kicker">RECENT PUBLISHED REELS</span><span className="small-muted">{publishedReels.length} published</span></div>
-      {publishedReels.length ? <div className="instagram-history">{publishedReels.slice(0, 10).map((reel) => <div className="instagram-history-row" key={reel._id}>
-        <div><strong>{reel.filename}</strong><small>{reel.publishedAt ? new Date(reel.publishedAt).toLocaleString() : 'Published'}</small></div>
-        <span className="omes-status omes-completed">PUBLISHED</span>
-        {reel.publishedUrl && <a className="instagram-open-link" href={reel.publishedUrl} target="_blank" rel="noreferrer" aria-label="Open published Reel"><ExternalLink size={14} /></a>}
-      </div>)}</div> : <div className="instagram-empty instagram-history-empty"><strong>No published Reels yet</strong><span>Successfully published videos will appear here.</span></div>}
-    </section>
+      {publishedReels.length ? <div className="instagram-history">{publishedReels.map((reel) => {
+        const metrics = insights?.reels[reel._id];
+        return <article className="instagram-history-row" key={reel._id}>
+          <div className="instagram-history-copy"><strong>{reel.filename}</strong><small>{reel.publishedAt ? new Date(reel.publishedAt).toLocaleString() : 'Published'}</small><p>{reel.algorithmPackage?.caption || 'Caption unavailable'}</p></div>
+          <div className="instagram-history-metric"><Eye size={14} /><span>{formatMetric(metrics?.views)}</span><small>Views</small></div>
+          <div className="instagram-history-metric"><Heart size={14} /><span>{formatMetric(metrics?.likes)}</span><small>Likes</small></div>
+          {reel.publishedUrl && <a className="instagram-open-link" href={reel.publishedUrl} target="_blank" rel="noreferrer" aria-label="Open published Reel"><ExternalLink size={14} /></a>}
+        </article>;
+      })}</div> : <div className="instagram-empty instagram-history-empty"><strong>No published Reels yet</strong><span>Successfully published videos will appear here.</span></div>}
+    </section> : <>
+      <section className="panel form-panel instagram-panel">
+        <div className="section-heading">
+          <div><span className="section-kicker">01 — RAW REEL STAGING (NO TITLE/CAPTION NEEDED)</span><h2>Queue an uncaptioned video</h2></div>
+          <span className="timezone-badge"><UploadCloud size={13} /> MP4 · NO METADATA REQUIRED</span>
+        </div>
+        <form className="instagram-stage-form" onSubmit={stageReel}>
+          <label className={`instagram-dropzone ${selectedFile ? 'has-file' : ''}`}>
+            <input type="file" accept="video/mp4,.mp4" onChange={chooseFile} disabled={!account || staging} />
+            <span className="instagram-drop-icon"><UploadCloud size={20} /></span>
+            <strong>{selectedFile ? selectedFile.name : 'Choose a raw Reel MP4 or browse'}</strong>
+            <small>{selectedFile ? `${(selectedFile.size / 1024 / 1024).toFixed(1)} MB · staged without a caption` : 'MP4 upload up to 500 MB. No title, caption, or hashtags needed.'}</small>
+          </label>
+          <div className="instagram-url-row"><span>OR</span><label className="field"><span>Public HTTPS video URL</span><input type="url" value={videoUrl} onChange={(event) => { setVideoUrl(event.target.value); setSelectedFile(null); }} placeholder="https://your-public-host/reel.mp4" disabled={!account || staging} /></label></div>
+          <div className="form-actions instagram-actions"><span className="save-hint">{queueReels.length ? `${queueReels.length} Reel${queueReels.length === 1 ? '' : 's'} in queue` : 'Your queue is empty'}</span><button className="button button-primary" disabled={!account || staging}>{staging ? <><LoaderCircle size={14} className="spin" /> Staging…</> : <><UploadCloud size={15} /> Stage raw Reel</>}</button></div>
+        </form>
+      </section>
+      <section className="panel form-panel instagram-panel">
+        <div className="instagram-list-heading">
+          <div><span className="section-kicker">02 — PENDING &amp; FAILED</span><h2>Reel queue</h2></div>
+          <div className="instagram-queue-controls" aria-label="Queue filters">
+            {(['all', 'pending', 'failed'] as QueueFilter[]).map((filter) => <button key={filter} className={`instagram-filter-button ${queueFilter === filter ? 'is-active' : ''}`} aria-pressed={queueFilter === filter} onClick={() => setQueueFilter(filter)}>{filter === 'all' ? 'All' : filter === 'pending' ? 'Pending' : 'Rejected / Failed'}</button>)}
+            <button className="button button-secondary" onClick={() => setView('history')}>History <span className="small-muted">({publishedReels.length})</span></button>
+          </div>
+        </div>
+        <div className="instagram-reel-list">
+          {filteredQueue.length ? filteredQueue.map((reel) => <ReelCard key={reel._id} reel={reel} account={account} publishing={publishingId === reel._id} deleting={deletingId === reel._id} onPublish={() => optimizeAndPublish(reel)} onDelete={() => removeReel(reel)} />) :
+            <div className="instagram-empty"><span className="empty-icon"><UploadCloud size={17} /></span><strong>{queueReels.length ? 'No Reels in this filter' : 'Nothing in the staging queue yet'}</strong><span>{queueReels.length ? 'Choose another queue filter to see other items.' : 'Add a raw Reel to generate its algorithm package when you’re ready.'}</span></div>}
+        </div>
+      </section>
+    </>}
   </div>;
 }
 
-function ReelCard({ reel, account, publishing, onPublish }: {
-  reel: InstagramReel; account?: InstagramAccount; publishing: boolean; onPublish: () => void;
+function ReelCard({ reel, account, publishing, deleting, onPublish, onDelete }: {
+  reel: InstagramReel; account?: InstagramAccount; publishing: boolean; deleting: boolean;
+  onPublish: () => void; onDelete: () => void;
 }) {
   const busy = publishing || ['optimizing', 'publishing'].includes(reel.status);
   return <div className="instagram-queue-row">
     <div className="instagram-reel-file"><span className="instagram-file-icon"><Instagram size={15} /></span><div><strong>{reel.filename}</strong><small>{new Date(reel.createdAt).toLocaleString()}</small>{reel.error && <small className="instagram-error">{reel.error}</small>}</div></div>
     <span className={`omes-status ${reel.status === 'failed' ? 'omes-failed' : ''}`}>{reel.status}</span>
     {reel.status === 'staged' ? <button className="button button-secondary instagram-publish-button" disabled={!account || busy} onClick={onPublish}>{busy ? <><LoaderCircle size={13} className="spin" /> Working…</> : 'Optimize & Publish Reel Now'}</button> : <span className="small-muted">{busy ? 'AI package & Graph publish running' : reel.status === 'failed' ? 'Restage to retry' : 'Done'}</span>}
+    {['staged', 'failed'].includes(reel.status) && <button className="button button-secondary instagram-delete-button" disabled={deleting || busy} onClick={onDelete} aria-label={`Delete ${reel.filename}`}>{deleting ? <LoaderCircle size={14} className="spin" /> : <><Trash2 size={14} /> Remove</>}</button>}
   </div>;
 }
 
-function BlueprintCard({ reel }: { reel: InstagramReel }) {
-  const blueprint = reel.algorithmPackage;
-  return <article className="instagram-blueprint-card">
-    <div className="instagram-blueprint-top"><div><span className="section-kicker">ALGORITHM PACKAGE</span><strong>{reel.filename}</strong></div><span className={`omes-status ${reel.status === 'published' ? 'omes-completed' : ''}`}>{reel.status}</span></div>
-    <div className="instagram-blueprint-hook"><span>01 / SCROLL-STOP HOOK</span><strong>{blueprint.hook}</strong></div>
-    <div className="instagram-blueprint-copy"><span>02 / CAPTION</span><p>{blueprint.caption}</p></div>
-    <div className="instagram-hashtags">{blueprint.hashtags.map((tag) => <span key={tag}>#{tag}</span>)}</div>
-    <div className="instagram-blueprint-details"><div><span>ALT-TEXT</span><p>{blueprint.altText}</p></div><div><span>FIRST-COMMENT CTA</span><p>{blueprint.firstComment}</p></div><div><span>BEST POSTING WINDOW</span><p>{blueprint.bestPostingWindow}</p></div></div>
-    {reel.publishedUrl && <a className="instagram-published-link" href={reel.publishedUrl} target="_blank" rel="noreferrer">View published Reel <ExternalLink size={13} /></a>}
-  </article>;
+function InsightCard({ icon, label, value, loading }: { icon: ReactNode; label: string; value: string; loading: boolean }) {
+  return <article className="instagram-insight-card"><span className="instagram-insight-icon">{icon}</span><div><small>{label}</small><strong>{loading ? '…' : value}</strong></div></article>;
+}
+
+function formatMetric(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) ? new Intl.NumberFormat().format(value) : '—';
+}
+
+function formatSignedMetric(value: number | null | undefined) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  return `${value > 0 ? '+' : ''}${new Intl.NumberFormat().format(value)}`;
 }

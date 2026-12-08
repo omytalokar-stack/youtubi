@@ -299,12 +299,208 @@ export async function getStagedVideoSource(reelId, { createVideoBucket = getInst
   };
 }
 
+export async function deleteInstagramReel(reelId, {
+  createVideoBucket = getInstagramVideoBucket
+} = {}) {
+  if (!/^[\da-f]{24}$/i.test(reelId)) return false;
+  const reel = await InstagramReel.findOneAndDelete({
+    _id: reelId,
+    status: { $in: ['staged', 'failed'] }
+  }).select('videoPath videoStorageId');
+  if (!reel) return false;
+
+  const cleanupErrors = [];
+  if (reel.videoPath) {
+    const resolvedPath = path.resolve(reel.videoPath);
+    const relativePath = path.relative(STAGING_DIRECTORY, resolvedPath);
+    if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+      cleanupErrors.push(new Error('Stored video path is outside the Instagram staging directory.'));
+    } else {
+      try {
+        await fs.rm(resolvedPath, { force: true });
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+  }
+  if (reel.videoStorageId) {
+    try {
+      const bucket = createVideoBucket();
+      const storedVideo = await bucket.find({ _id: reel.videoStorageId }).next();
+      if (storedVideo) await bucket.delete(reel.videoStorageId);
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  }
+  if (cleanupErrors.length) {
+    const details = cleanupErrors.map((error) => error.message).join('; ');
+    const error = new Error(`Reel was removed, but staged media cleanup failed: ${details}`);
+    error.status = 500;
+    throw error;
+  }
+  return true;
+}
+
 function decryptInstagramAccessToken(account) {
   return decryptToken({
     refreshToken: account.accessToken.ciphertext,
     iv: account.accessToken.iv,
     authTag: account.accessToken.authTag
   });
+}
+
+function getMetricValues(result) {
+  const data = Array.isArray(result?.data) ? result.data : [];
+  return data.flatMap((metric) => Array.isArray(metric.values) ? metric.values : []);
+}
+
+async function getMediaViews(mediaId, accessToken, fetchImpl) {
+  let viewsError = new Error('Instagram returned no view count.');
+  try {
+    const result = await graphRequest(`${mediaId}/insights`, {
+      accessToken, params: { metric: 'views' }
+    }, fetchImpl);
+    const metric = Array.isArray(result.data) ? result.data.find((item) => item.name === 'views') : null;
+    if (typeof metric?.values?.[0]?.value === 'number') return metric.values[0].value;
+  } catch (error) {
+    viewsError = error;
+  }
+  try {
+    const result = await graphRequest(`${mediaId}/insights`, {
+      accessToken, params: { metric: 'plays' }
+    }, fetchImpl);
+    const metric = Array.isArray(result.data) ? result.data.find((item) => item.name === 'plays') : null;
+    if (typeof metric?.values?.[0]?.value === 'number') return metric.values[0].value;
+    throw new Error('Instagram returned no plays count.');
+  } catch (playsError) {
+    const error = new Error(`Views and plays are unavailable: ${viewsError.message}; ${playsError.message}`);
+    error.cause = playsError;
+    throw error;
+  }
+}
+
+export async function getInstagramInsights(instagramAccountId, { fetchImpl = fetch } = {}) {
+  const account = await InstagramAccount.findOne({ instagramAccountId });
+  if (!account) {
+    const error = new Error('Connected Instagram account not found.');
+    error.status = 404;
+    throw error;
+  }
+  const accessToken = decryptInstagramAccessToken(account);
+  const unavailableMetrics = {};
+  let followersTotal = null;
+  try {
+    const profile = await graphRequest(instagramAccountId, {
+      accessToken, params: { fields: 'followers_count' }
+    }, fetchImpl);
+    if (typeof profile.followers_count === 'number') followersTotal = profile.followers_count;
+  } catch (error) {
+    unavailableMetrics.followersTotal = error.message;
+  }
+
+  let followersGained = null;
+  const until = Math.floor(Date.now() / 1000);
+  try {
+    const followerInsights = await graphRequest(`${instagramAccountId}/insights`, {
+      accessToken,
+      params: {
+        metric: 'follower_count',
+        period: 'day',
+        since: until - 7 * 24 * 60 * 60,
+        until
+      }
+    }, fetchImpl);
+    const values = getMetricValues(followerInsights);
+    if (values.length) {
+      followersGained = values.reduce((total, item) =>
+        total + (typeof item.value === 'number' ? item.value : 0), 0);
+    }
+  } catch (error) {
+    unavailableMetrics.followersGained = error.message;
+  }
+
+  const publishedReels = await InstagramReel.find({
+    accountId: account._id,
+    status: 'published'
+  }).select('_id publishedUrl publishedAt createdAt algorithmPackage.caption')
+    .sort({ publishedAt: -1, createdAt: -1 }).limit(50).lean();
+
+  let mediaItems = [];
+  try {
+    const mediaResult = await graphRequest(`${instagramAccountId}/media`, {
+      accessToken,
+      params: {
+        fields: 'id,caption,timestamp,like_count,permalink,media_type',
+        limit: 100
+      }
+    }, fetchImpl);
+    mediaItems = Array.isArray(mediaResult.data) ? mediaResult.data : [];
+  } catch (error) {
+    unavailableMetrics.reels = error.message;
+  }
+
+  const normalizePermalink = (value) => typeof value === 'string' ? value.replace(/\/+$/, '') : '';
+  const mediaByPermalink = new Map(mediaItems
+    .filter((media) => media.permalink)
+    .map((media) => [normalizePermalink(media.permalink), media]));
+  const matchedReels = publishedReels.map((reel) => {
+    const urlMatch = reel.publishedUrl && mediaByPermalink.get(normalizePermalink(reel.publishedUrl));
+    const reelTimestamp = reel.publishedAt ? new Date(reel.publishedAt).getTime() : NaN;
+    const timestampMatch = Number.isFinite(reelTimestamp) && reel.algorithmPackage?.caption
+      ? mediaItems.find((media) => media.caption === reel.algorithmPackage.caption &&
+        Math.abs(new Date(media.timestamp).getTime() - reelTimestamp) < 5 * 60 * 1000)
+      : null;
+    return { reel, media: urlMatch || timestampMatch || null };
+  });
+  const reelMetrics = {};
+  for (let index = 0; index < matchedReels.length; index += 5) {
+    await Promise.all(matchedReels.slice(index, index + 5).map(async ({ reel, media }) => {
+      if (!media?.id) {
+        reelMetrics[String(reel._id)] = { views: null, likes: null };
+        return;
+      }
+      let views = null;
+      try {
+        views = await getMediaViews(media.id, accessToken, fetchImpl);
+      } catch (error) {
+        unavailableMetrics[String(reel._id)] = error.message;
+      }
+      reelMetrics[String(reel._id)] = {
+        views,
+        likes: typeof media.like_count === 'number' ? media.like_count : null
+      };
+    }));
+  }
+
+  const latestMedia = mediaItems.find((media) => media.media_type === 'VIDEO' || media.media_type === 'REELS');
+  let latestViews = null;
+  let latestLikes = null;
+  if (latestMedia?.id) {
+    latestLikes = typeof latestMedia.like_count === 'number' ? latestMedia.like_count : null;
+    const matchingReel = matchedReels.find(({ media }) => media?.id === latestMedia.id);
+    if (matchingReel) {
+      latestViews = reelMetrics[String(matchingReel.reel._id)]?.views ?? null;
+    } else {
+      try {
+        latestViews = await getMediaViews(latestMedia.id, accessToken, fetchImpl);
+      } catch (error) {
+        unavailableMetrics.latestReelViews = error.message;
+      }
+    }
+  } else if (matchedReels.length) {
+    const latestLocal = matchedReels[0];
+    const metric = reelMetrics[String(latestLocal.reel._id)];
+    latestViews = metric?.views ?? null;
+    latestLikes = metric?.likes ?? null;
+  }
+
+  return {
+    followersTotal,
+    followersGained,
+    latestReel: { views: latestViews, likes: latestLikes },
+    reels: reelMetrics,
+    unavailableMetrics
+  };
 }
 
 async function publishGraphReel({ account, reel, algorithmPackage, fetchImpl, sleep, maxPollAttempts }) {

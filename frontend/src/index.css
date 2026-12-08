@@ -548,6 +548,27 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .instagram-history-row strong { overflow: hidden; color: var(--text); font-size: 10px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .instagram-history-row small { color: var(--subtle); font-size: 8px; }
 .instagram-history-empty { min-height: 82px; align-items: flex-start; }
+.instagram-view-button { margin-bottom: 12px; }
+.instagram-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.instagram-insight-card { display: flex; min-width: 0; align-items: center; gap: 11px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.instagram-insight-icon { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border-radius: 9px; color: var(--accent); background: var(--accent-wash); }
+.instagram-insight-card > div { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.instagram-insight-card small { overflow: hidden; color: var(--subtle); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.instagram-insight-card strong { color: var(--text); font: 700 16px Manrope, sans-serif; }
+.instagram-insights-error { display: flex; grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 12px; color: var(--red); font-size: 9px; }
+.instagram-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.instagram-list-heading h2 { margin: 6px 0 0; font: 600 15px Manrope, sans-serif; }
+.instagram-list-heading h2 .small-muted { font: 400 9px 'DM Sans', sans-serif; }
+.instagram-queue-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.instagram-filter-button { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--muted); font: 500 9px 'DM Sans', sans-serif; cursor: pointer; }
+.instagram-filter-button.is-active { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-wash); color: var(--accent); }
+.instagram-queue-controls .button { min-height: 34px; }
+.instagram-delete-button { flex: 0 0 auto; }
+.instagram-history-copy { flex: 1 1 auto !important; }
+.instagram-history-copy p { display: -webkit-box; overflow: hidden; margin: 2px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.instagram-history-metric { display: flex; flex: 0 0 68px !important; align-items: center; flex-direction: row !important; gap: 5px !important; color: var(--accent); }
+.instagram-history-metric span { color: var(--text); font-size: 10px; font-weight: 600; }
+.instagram-history-metric small { align-self: center; font-size: 8px; }
 @media (min-width: 1400px) {
   .main-content { padding-right: 62px; padding-left: 62px; }
 }
@@ -646,11 +667,20 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
   .settings-layout { gap: 10px; }
   .settings-panel { min-width: 0; padding: 15px 13px; }
   .instagram-panel { padding: 15px 13px; }
+  .instagram-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .instagram-insight-card { padding: 10px; }
+  .instagram-insight-card strong { font-size: 14px; }
   .instagram-connect-row { align-items: stretch; flex-direction: column; }
   .instagram-account-actions { justify-content: space-between; }
   .instagram-queue-row { flex-wrap: wrap; }
   .instagram-reel-file { min-width: calc(100% - 85px); }
   .instagram-publish-button { width: 100%; }
+  .instagram-list-heading { align-items: flex-start; flex-direction: column; }
+  .instagram-queue-controls { justify-content: flex-start; }
+  .instagram-history-row { flex-wrap: wrap; }
+  .instagram-history-copy { min-width: calc(100% - 120px); }
+  .instagram-history-metric { flex-basis: 60px !important; }
+  .instagram-delete-button { margin-left: auto; }
   .omes-settings-row { grid-template-columns: 1fr; }
   .omes-actions { flex-direction: column; }
   .omes-actions .button { width: 100%; }

@@ -40,6 +40,10 @@ test('protects Instagram OMES with a frontend-scoped HttpOnly session', async (t
 
   const locked = await fetch(`${baseUrl}/accounts`);
   assert.equal(locked.status, 401);
+  const lockedInsights = await fetch(`${baseUrl}/insights?accountId=test-account`);
+  assert.equal(lockedInsights.status, 401);
+  const lockedDelete = await fetch(`${baseUrl}/reels/0123456789abcdef01234567`, { method: 'DELETE' });
+  assert.equal(lockedDelete.status, 401);
 
   const wrongSecret = await fetch(`${baseUrl}/session`, {
     method: 'POST',
@@ -63,6 +67,10 @@ test('protects Instagram OMES with a frontend-scoped HttpOnly session', async (t
   });
   assert.equal(accounts.status, 200);
   assert.deepEqual((await accounts.json()).accounts, []);
+  const missingInsightsAccount = await fetch(`${baseUrl}/insights`, {
+    headers: { origin, cookie: cookie.split(';')[0] }
+  });
+  assert.equal(missingInsightsAccount.status, 400);
 
   const lockedAgain = await fetch(`${baseUrl}/session`, { method: 'DELETE' });
   assert.equal(lockedAgain.status, 204);

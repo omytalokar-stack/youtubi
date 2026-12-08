@@ -11,8 +11,8 @@ import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
 import { encryptToken } from './cryptoService.js';
 import {
-  connectInstagramAccount, createInstagramAuthorizationUrl, istSchedule,
-  getStagedVideoSource, optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel
+  connectInstagramAccount, createInstagramAuthorizationUrl, deleteInstagramReel, getInstagramInsights, istSchedule,
+  getStagedVideoSource, optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel, STAGING_DIRECTORY
 } from './instagramService.js';
 
 const execFileAsync = promisify(execFile);
@@ -494,4 +494,108 @@ test('includes Meta container rejection details when Reel processing fails', asy
   assert.equal(reel.status, 'failed');
   assert.equal(reel.error, 'Instagram Reel container processing ended with ERROR (status: ERROR; error: Video duration exceeds the allowed limit.).');
   assert.equal(requests[1].searchParams.get('fields'), 'status_code,status');
+});
+
+test('deletes only staged or failed Reels and removes their local and GridFS media', async (t) => {
+  const originalFindOneAndDelete = InstagramReel.findOneAndDelete;
+  await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
+  const tempDirectory = await fs.mkdtemp(path.join(STAGING_DIRECTORY, 'delete-test-'));
+  const videoPath = path.join(tempDirectory, 'staged.mp4');
+  await fs.writeFile(videoPath, 'video');
+  let filter;
+  let gridFsDeleted = false;
+  InstagramReel.findOneAndDelete = (query) => {
+    filter = query;
+    return { select: async () => ({ videoPath, videoStorageId: 'gridfs-id' }) };
+  };
+  t.after(async () => {
+    InstagramReel.findOneAndDelete = originalFindOneAndDelete;
+    await fs.rm(tempDirectory, { recursive: true, force: true });
+  });
+
+  const deleted = await deleteInstagramReel('0123456789abcdef01234567', {
+    createVideoBucket: () => ({
+      find: () => ({ next: async () => ({ _id: 'gridfs-id' }) }),
+      delete: async () => { gridFsDeleted = true; }
+    })
+  });
+
+  assert.equal(deleted, true);
+  assert.deepEqual(filter, {
+    _id: '0123456789abcdef01234567',
+    status: { $in: ['staged', 'failed'] }
+  });
+  assert.equal(gridFsDeleted, true);
+  await assert.rejects(fs.access(videoPath));
+
+  InstagramReel.findOneAndDelete = () => ({ select: async () => null });
+  assert.equal(await deleteInstagramReel('0123456789abcdef01234567'), false);
+});
+
+test('loads live Instagram follower and published-Reel insights with the saved account token', async (t) => {
+  const originals = {
+    accountFindOne: InstagramAccount.findOne,
+    reelFind: InstagramReel.find,
+    encryptionKey: process.env.TOKEN_ENCRYPTION_KEY
+  };
+  process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('hex');
+  const encrypted = encryptToken('test-page-access-token');
+  const reelId = 'published-reel-id';
+  InstagramAccount.findOne = async () => ({
+    _id: 'account-id',
+    accessToken: { ciphertext: encrypted.refreshToken, iv: encrypted.iv, authTag: encrypted.authTag }
+  });
+  InstagramReel.find = () => ({
+    select() { return this; },
+    sort() { return this; },
+    limit() { return this; },
+    lean: async () => [{
+      _id: reelId,
+      publishedUrl: 'https://www.instagram.com/reel/example/',
+      publishedAt: new Date('2026-12-01T10:00:00.000Z'),
+      algorithmPackage: { caption: 'Published caption' }
+    }]
+  });
+  t.after(() => {
+    InstagramAccount.findOne = originals.accountFindOne;
+    InstagramReel.find = originals.reelFind;
+    if (originals.encryptionKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+    else process.env.TOKEN_ENCRYPTION_KEY = originals.encryptionKey;
+  });
+
+  const requests = [];
+  const fetchImpl = async (url) => {
+    const parsedUrl = new URL(url);
+    requests.push(parsedUrl);
+    let result;
+    if (parsedUrl.pathname.endsWith('/instagram-user-id')) {
+      result = { followers_count: 321 };
+    } else if (parsedUrl.pathname.endsWith('/instagram-user-id/insights')) {
+      result = { data: [{ values: [{ value: 4 }, { value: 3 }] }] };
+    } else if (parsedUrl.pathname.endsWith('/instagram-user-id/media')) {
+      result = {
+        data: [{
+          id: 'media-id',
+          permalink: 'https://www.instagram.com/reel/example/',
+          media_type: 'VIDEO',
+          like_count: 28,
+          caption: 'Published caption'
+        }]
+      };
+    } else if (parsedUrl.pathname.endsWith('/media-id/insights')) {
+      result = { data: [{ name: 'views', values: [{ value: 987 }] }] };
+    } else {
+      throw new Error(`Unexpected Graph request: ${parsedUrl.pathname}`);
+    }
+    return { ok: true, status: 200, json: async () => result };
+  };
+
+  const insights = await getInstagramInsights('instagram-user-id', { fetchImpl });
+
+  assert.equal(insights.followersTotal, 321);
+  assert.equal(insights.followersGained, 7);
+  assert.deepEqual(insights.latestReel, { views: 987, likes: 28 });
+  assert.deepEqual(insights.reels[reelId], { views: 987, likes: 28 });
+  assert.equal(requests.find((url) => url.pathname.endsWith('/instagram-user-id')).searchParams.get('access_token'), 'test-page-access-token');
+  assert.equal(requests.filter((url) => url.pathname.endsWith('/media-id/insights')).length, 1);
 });

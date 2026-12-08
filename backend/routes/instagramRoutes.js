@@ -5,8 +5,8 @@ import InstagramReel from '../models/InstagramReel.js';
 import { isAllowedFrontendOrigin } from '../config/cors.js';
 import {
   createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoSource,
-  optimizeAndPublishInstagramReel, sanitizeInstagramAccount, stageInstagramReel,
-  verifyInstagramOAuthState, MAX_VIDEO_BYTES
+  deleteInstagramReel, getInstagramInsights, optimizeAndPublishInstagramReel,
+  sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState, MAX_VIDEO_BYTES
 } from '../services/instagramService.js';
 
 const router = Router();
@@ -199,6 +199,29 @@ router.get('/reels', requireInstagramAccess, async (req, res, next) => {
     }
     const reels = await InstagramReel.find(filter).select('-videoPath').sort({ createdAt: -1 }).limit(50).lean();
     res.set('Cache-Control', 'no-store').json({ reels });
+  } catch (error) { next(error); }
+});
+
+router.delete('/reels/:reelId', requireInstagramAccess, async (req, res, next) => {
+  try {
+    if (!/^[\da-f]{24}$/i.test(req.params.reelId)) {
+      return res.status(400).json({ error: 'A valid Reel ID is required.' });
+    }
+    const deleted = await deleteInstagramReel(req.params.reelId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Staged or failed Reel not found, or it is currently being processed.' });
+    }
+    res.status(204).end();
+  } catch (error) { next(error); }
+});
+
+router.get('/insights', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const accountId = req.query.accountId;
+    if (typeof accountId !== 'string' || !accountId.trim()) {
+      return res.status(400).json({ error: 'accountId is required to load Instagram insights.' });
+    }
+    res.set('Cache-Control', 'no-store').json(await getInstagramInsights(accountId));
   } catch (error) { next(error); }
 });
 
