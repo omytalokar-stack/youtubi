@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import { Readable, Writable } from 'node:stream';
 import os from 'node:os';
@@ -12,7 +13,8 @@ import InstagramReel from '../models/InstagramReel.js';
 import { encryptToken } from './cryptoService.js';
 import {
   connectInstagramAccount, createInstagramAuthorizationUrl, deleteInstagramReel, getInstagramInsights, istSchedule,
-  getStagedVideoSource, optimizeAndPublishInstagramReel, runInstagramScheduledTrigger, stageInstagramReel, STAGING_DIRECTORY
+  getStagedVideoSource, optimizeAndPublishInstagramReel, processInstagramStagedReels,
+  runInstagramScheduledTrigger, stageInstagramReel, STAGING_DIRECTORY
 } from './instagramService.js';
 
 const execFileAsync = promisify(execFile);
@@ -120,10 +122,12 @@ test('discovers Instagram accounts through either Page field and falls back to t
   assert.equal(fallbackRequest.searchParams.get('access_token'), 'fallback-page-token');
 });
 
-test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption', async (t) => {
+test('stages an MP4 upload quickly and prepares it in the background', async (t) => {
   const originalExists = InstagramAccount.exists;
   const originalFindOne = InstagramAccount.findOne;
   const originalCreate = InstagramReel.create;
+  const originalFindOneAndUpdate = InstagramReel.findOneAndUpdate;
+  const originalUpdateOne = InstagramReel.updateOne;
   const oldPublicApiUrl = process.env.PUBLIC_API_URL;
   const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'instagram-upload-'));
   const sourcePath = path.join(tempDirectory, 'input.mp4');
@@ -140,26 +144,57 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
       ? path.join(path.dirname(process.env.FFMPEG_PATH), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
       : 'ffprobe');
   process.env.PUBLIC_API_URL = 'https://api.example.test';
-  let uploadedStorageId;
+  const storedFiles = new Map();
   const videoBucket = {
     openUploadStreamWithId(id) {
-      uploadedStorageId = id;
-      return new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      const chunks = [];
+      return new Writable({
+        write(chunk, _encoding, callback) {
+          chunks.push(Buffer.from(chunk));
+          callback();
+        },
+        final(callback) {
+          storedFiles.set(String(id), Buffer.concat(chunks));
+          callback();
+        }
+      });
     },
-    async delete() {}
+    find(filter) {
+      const stored = storedFiles.get(String(filter._id));
+      return { next: async () => stored ? { _id: filter._id, length: stored.length } : null };
+    },
+    openDownloadStream(id) {
+      const stored = storedFiles.get(String(id));
+      if (!stored) throw new Error('Missing GridFS fixture');
+      return Readable.from([stored]);
+    },
+    async delete(id) {
+      storedFiles.delete(String(id));
+    }
   };
   InstagramAccount.exists = async () => true;
   InstagramAccount.findOne = () => fakeQuery({ _id: new mongoose.Types.ObjectId() });
   let created;
+  let processingFilter;
   InstagramReel.create = async (input) => {
     created = new InstagramReel(input);
     await created.validate();
     return created;
   };
+  InstagramReel.findOneAndUpdate = (filter) => {
+    processingFilter = filter;
+    return { lean: async () => created.toObject() };
+  };
+  InstagramReel.updateOne = async (_filter, update) => {
+    Object.assign(created, update.$set);
+    if (update.$unset?.sourceStorageId) created.sourceStorageId = undefined;
+  };
   t.after(async () => {
     InstagramAccount.exists = originalExists;
     InstagramAccount.findOne = originalFindOne;
     InstagramReel.create = originalCreate;
+    InstagramReel.findOneAndUpdate = originalFindOneAndUpdate;
+    InstagramReel.updateOne = originalUpdateOne;
     if (oldPublicApiUrl === undefined) delete process.env.PUBLIC_API_URL;
     else process.env.PUBLIC_API_URL = oldPublicApiUrl;
     if (created?.videoPath) await fs.rm(created.videoPath, { force: true });
@@ -168,27 +203,39 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
 
   const reel = await stageInstagramReel({
     accountId: 'ig-account-id',
-    fileBuffer: await fs.readFile(sourcePath),
+    fileStream: createReadStream(sourcePath),
     filename: 'raw devotional reel.mp4'
-  }, { createVideoBucket: () => videoBucket });
+  }, { createVideoBucket: () => videoBucket, startProcessing: false });
+  assert.equal(reel.status, 'processing');
+  assert.ok(created.sourceStorageId instanceof mongoose.Types.ObjectId);
+  assert.equal(created.videoPath, '');
+
+  await processInstagramStagedReels({ createVideoBucket: () => videoBucket });
+  assert.deepEqual(processingFilter.$or[0], {
+    status: 'processing',
+    processingStartedAt: null
+  });
+  const preparedPath = path.join(tempDirectory, 'prepared.mp4');
+  await fs.writeFile(preparedPath, storedFiles.get(String(created.videoStorageId)));
   const { stdout } = await execFileAsync(ffprobePath, [
     '-v', 'error',
     '-show_entries', 'stream=codec_type,codec_name,width,height,pix_fmt,avg_frame_rate,bit_rate,sample_rate,channels',
     '-of', 'json',
-    created.videoPath
+    preparedPath
   ], { timeout: 30000, maxBuffer: 1024 * 1024 });
   const streams = JSON.parse(stdout).streams;
   const videoStream = streams.find((stream) => stream.codec_type === 'video');
   const audioStream = streams.find((stream) => stream.codec_type === 'audio');
 
-  assert.equal(reel.status, 'staged');
+  assert.equal(created.status, 'staged');
   assert.match(String(created._id), /^[\da-f]{24}$/i);
   assert.equal(created.filename, 'raw_devotional_reel.mp4');
   assert.match(created.videoUrl, /^https:\/\/api\.example\.test\/api\/instagram\/staged\//);
   assert.equal(new URL(created.videoUrl).pathname.endsWith(`/${created._id}`), true);
   assert.equal(created.videoPath, path.resolve('staged-reels', `${reel._id}.mp4`));
   assert.ok(created.videoStorageId instanceof mongoose.Types.ObjectId);
-  assert.equal(String(uploadedStorageId), String(created.videoStorageId));
+  assert.equal(created.sourceStorageId, undefined);
+  assert.equal(storedFiles.has(String(reel.sourceStorageId)), false);
   assert.equal(videoStream.codec_name, 'h264');
   assert.equal(videoStream.width, 720);
   assert.equal(videoStream.height, 1280);
@@ -199,7 +246,7 @@ test('stages an MP4 upload with a valid Mongoose Reel ID and no title or caption
   assert.ok(Number(audioStream.bit_rate) <= 128000);
   assert.equal('caption' in created, false);
   assert.equal('title' in created, false);
-  assert.ok((await fs.stat(created.videoPath)).size > 0);
+  assert.ok((await fs.stat(preparedPath)).size > 0);
 });
 
 test('reads a GridFS-backed staged Reel when its local Render file is missing', async (t) => {

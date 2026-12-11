@@ -28,7 +28,7 @@ type InstagramReel = {
   _id: string;
   accountId: string;
   filename: string;
-  status: 'staged' | 'optimizing' | 'publishing' | 'published' | 'failed';
+  status: 'processing' | 'preparing' | 'staged' | 'optimizing' | 'publishing' | 'published' | 'failed';
   algorithmPackage: InstagramPackage;
   publishedUrl: string;
   publishedAt?: string;
@@ -81,9 +81,9 @@ export function InstagramOMES() {
 
   const account = useMemo(() => accounts.find((item) => item.instagramAccountId === accountId), [accounts, accountId]);
   const activeReels = useMemo(() => reels.filter((reel) => reel.accountId === account?._id), [reels, account]);
-  const queueReels = activeReels.filter((reel) => ['staged', 'optimizing', 'failed'].includes(reel.status));
+  const queueReels = activeReels.filter((reel) => ['processing', 'preparing', 'staged', 'optimizing', 'failed'].includes(reel.status));
   const filteredQueue = queueReels.filter((reel) => queueFilter === 'all' ||
-    (queueFilter === 'pending' ? ['staged', 'optimizing'].includes(reel.status) : reel.status === 'failed'));
+    (queueFilter === 'pending' ? ['processing', 'preparing', 'staged', 'optimizing'].includes(reel.status) : reel.status === 'failed'));
   const publishedReels = activeReels.filter((reel) => reel.status === 'published');
 
   const refresh = useCallback(async () => {
@@ -140,6 +140,15 @@ export function InstagramOMES() {
     if (!sessionReady || !authorized) return;
     loadInsights();
   }, [authorized, loadInsights, sessionReady]);
+
+  useEffect(() => {
+    if (!sessionReady || !authorized || !reels.some((reel) =>
+      ['processing', 'preparing'].includes(reel.status))) return;
+    const timer = window.setInterval(() => {
+      refresh().catch((error) => setNotice(error instanceof Error ? error.message : 'Could not refresh Reel status.'));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [authorized, refresh, reels, sessionReady, setNotice]);
 
   useEffect(() => {
     if (!account) {
@@ -416,11 +425,11 @@ function ReelCard({ reel, account, publishing, deleting, onPublish, onDelete }: 
   reel: InstagramReel; account?: InstagramAccount; publishing: boolean; deleting: boolean;
   onPublish: () => void; onDelete: () => void;
 }) {
-  const busy = publishing || ['optimizing', 'publishing'].includes(reel.status);
+  const busy = publishing || ['processing', 'preparing', 'optimizing', 'publishing'].includes(reel.status);
   return <div className="instagram-queue-row">
     <div className="instagram-reel-file"><span className="instagram-file-icon"><Instagram size={15} /></span><div><strong>{reel.filename}</strong><small>{new Date(reel.createdAt).toLocaleString()}</small>{reel.error && <small className="instagram-error">{reel.error}</small>}</div></div>
     <span className={`omes-status ${reel.status === 'failed' ? 'omes-failed' : ''}`}>{reel.status}</span>
-    {reel.status === 'staged' ? <button className="button button-secondary instagram-publish-button" disabled={!account || busy} onClick={onPublish}>{busy ? <><LoaderCircle size={13} className="spin" /> Working…</> : 'Optimize & Publish Reel Now'}</button> : <span className="small-muted">{busy ? 'AI package & Graph publish running' : reel.status === 'failed' ? 'Restage to retry' : 'Done'}</span>}
+    {reel.status === 'staged' ? <button className="button button-secondary instagram-publish-button" disabled={!account || busy} onClick={onPublish}>{busy ? <><LoaderCircle size={13} className="spin" /> Working…</> : 'Optimize & Publish Reel Now'}</button> : <span className="small-muted">{busy ? (reel.status === 'processing' || reel.status === 'preparing' ? 'Preparing Reel for publishing…' : 'AI package & Graph publish running') : reel.status === 'failed' ? 'Restage to retry' : 'Done'}</span>}
     {['staged', 'failed'].includes(reel.status) && <button className="button button-secondary instagram-delete-button" disabled={deleting || busy} onClick={onDelete} aria-label={`Delete ${reel.filename}`}>{deleting ? <LoaderCircle size={14} className="spin" /> : <><Trash2 size={14} /> Remove</>}</button>}
   </div>;
 }

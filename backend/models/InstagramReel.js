@@ -4,6 +4,7 @@ const InstagramReelSchema = new mongoose.Schema({
   accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'InstagramAccount', required: true, index: true },
   videoPath: { type: String, default: '' },
   videoStorageId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  sourceStorageId: { type: mongoose.Schema.Types.ObjectId, default: null },
   videoUrl: { type: String, required: true },
   sourceUrl: { type: String, default: '' },
   filename: { type: String, required: true },
@@ -13,7 +14,7 @@ const InstagramReelSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['staged', 'optimizing', 'publishing', 'published', 'failed'],
+    enum: ['processing', 'preparing', 'staged', 'optimizing', 'publishing', 'published', 'failed'],
     default: 'staged',
     index: true
   },
@@ -27,7 +28,8 @@ const InstagramReelSchema = new mongoose.Schema({
   },
   publishedUrl: { type: String, default: '' },
   publishedAt: { type: Date, default: null },
-  error: { type: String, default: '' }
+  error: { type: String, default: '' },
+  processingStartedAt: { type: Date, default: null }
 }, { timestamps: true });
 
 InstagramReelSchema.index({ accountId: 1, createdAt: -1 });

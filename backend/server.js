@@ -10,7 +10,7 @@ import automationRoutes from './routes/automationRoutes.js';
 import instagramRoutes from './routes/instagramRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import { runScheduledTrigger } from './services/queueWorkerService.js';
-import { runInstagramScheduledTrigger } from './services/instagramService.js';
+import { processInstagramStagedReels, runInstagramScheduledTrigger } from './services/instagramService.js';
 import { createApiRateLimiter } from './middleware/rateLimiter.js';
 
 const app = express();
@@ -78,6 +78,9 @@ function startServer() {
     });
     runInstagramScheduledTrigger().catch((error) => {
       console.error('Internal Instagram scheduled worker check failed:', error);
+    });
+    processInstagramStagedReels().catch((error) => {
+      console.error('Internal Instagram Reel preparation failed:', error);
     });
   }, 10 * 1000);
   scheduledWorkerTimer.unref();

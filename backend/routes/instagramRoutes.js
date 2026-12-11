@@ -6,7 +6,7 @@ import { isAllowedFrontendOrigin } from '../config/cors.js';
 import {
   createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoSource,
   deleteInstagramReel, getInstagramInsights, optimizeAndPublishInstagramReel,
-  sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState, MAX_VIDEO_BYTES
+  sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState
 } from '../services/instagramService.js';
 
 const router = Router();
@@ -225,25 +225,20 @@ router.get('/insights', requireInstagramAccess, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-router.post('/stage', requireInstagramAccess, express.raw({ type: ['video/mp4', 'application/octet-stream'], limit: '500mb' }), async (req, res, next) => {
+router.post('/stage', requireInstagramAccess, async (req, res, next) => {
   try {
-    const isVideoUpload = Buffer.isBuffer(req.body);
+    const contentType = req.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    const isVideoUpload = contentType === 'video/mp4' || contentType === 'application/octet-stream';
     const accountId = isVideoUpload ? req.get('x-instagram-account-id') : req.body?.accountId;
     if (!accountId || typeof accountId !== 'string') {
       return res.status(400).json({ error: 'accountId is required to stage a Reel.' });
-    }
-    if (isVideoUpload && !req.is('video/mp4') && !req.is('application/octet-stream')) {
-      return res.status(415).json({ error: 'Upload the raw MP4 file with video/mp4 content type.' });
-    }
-    if (isVideoUpload && req.body.length > MAX_VIDEO_BYTES) {
-      return res.status(413).json({ error: 'Reel video must be smaller than 500 MB.' });
     }
     if (!isVideoUpload && req.body?.videoUrl === undefined) {
       return res.status(400).json({ error: 'Provide an MP4 upload or HTTPS videoUrl; captions are not required.' });
     }
     const reel = await stageInstagramReel({
       accountId,
-      fileBuffer: isVideoUpload ? req.body : undefined,
+      fileStream: isVideoUpload ? req : undefined,
       filename: isVideoUpload ? decodeURIComponent(req.get('x-file-name') || 'reel.mp4') : undefined,
       videoUrl: isVideoUpload ? undefined : req.body.videoUrl
     });

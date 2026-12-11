@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
+import { Transform } from 'node:stream';
 import { execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -18,6 +19,7 @@ const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 120;
 const FFMPEG_TIMEOUT_MS = 480000;
+const PROCESSING_LEASE_MS = 15 * 60 * 1000;
 const MISSING_STAGED_UPLOAD_ERROR = 'Staged Reel file is missing after a service restart. Restage the video before publishing.';
 const execFileAsync = promisify(execFile);
 const OAUTH_SCOPES = [
@@ -198,8 +200,8 @@ async function normalizeInstagramReel(sourcePath, outputPath) {
 }
 
 export async function stageInstagramReel({
-  accountId, fileBuffer, filename, videoUrl
-}, { createVideoBucket = getInstagramVideoBucket } = {}) {
+  accountId, fileBuffer, fileStream, filename, videoUrl
+}, { createVideoBucket = getInstagramVideoBucket, startProcessing = true } = {}) {
   if (!await InstagramAccount.exists({ instagramAccountId: accountId })) {
     throw new Error('Connected Instagram account not found.');
   }
@@ -216,34 +218,66 @@ export async function stageInstagramReel({
     });
     return reel;
   }
-  if (!Buffer.isBuffer(fileBuffer) || !fileBuffer.length) throw new Error('Upload a non-empty MP4 or provide an HTTPS videoUrl.');
-  if (fileBuffer.length > MAX_VIDEO_BYTES) throw new Error('Reel video must be smaller than 500 MB.');
+  const hasFileBuffer = Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0;
+  const hasFileStream = fileStream && typeof fileStream.pipe === 'function';
+  if (!hasFileBuffer && !hasFileStream) throw new Error('Upload a non-empty MP4 or provide an HTTPS videoUrl.');
+  if (hasFileBuffer && fileBuffer.length > MAX_VIDEO_BYTES) throw new Error('Reel video must be smaller than 500 MB.');
   const safeFilename = path.basename(String(filename || 'reel.mp4')).replace(/[^\w.-]/g, '_');
   if (!/\.mp4$/i.test(safeFilename)) throw new Error('Only MP4 Reel uploads are supported.');
   await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
   const reelId = new mongoose.Types.ObjectId().toString();
-  const videoStorageId = new mongoose.Types.ObjectId(reelId);
+  const sourceStorageId = new mongoose.Types.ObjectId(reelId);
   const sourcePath = path.join(STAGING_DIRECTORY, `${reelId}.source.mp4`);
-  const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
   let videoBucket;
   let uploadStream;
   let videoStored = false;
+  let uploadedSize = hasFileBuffer ? fileBuffer.length : 0;
   try {
-    await fs.writeFile(sourcePath, fileBuffer, { flag: 'wx' });
-    await normalizeInstagramReel(sourcePath, videoPath);
-    await fs.rm(sourcePath, { force: true });
+    if (hasFileStream) {
+      let uploadTooLarge = false;
+      const sizeLimit = new Transform({
+        transform(chunk, _encoding, callback) {
+          uploadedSize += chunk.length;
+          if (uploadedSize > MAX_VIDEO_BYTES) {
+            uploadTooLarge = true;
+            callback();
+            return;
+          }
+          callback(null, chunk);
+        },
+        flush(callback) {
+          if (uploadTooLarge) {
+            const error = new Error('Reel video must be smaller than 500 MB.');
+            error.status = 413;
+            callback(error);
+            return;
+          }
+          callback();
+        }
+      });
+      await pipeline(fileStream, sizeLimit, createWriteStream(sourcePath, { flags: 'wx' }));
+    } else {
+      await fs.writeFile(sourcePath, fileBuffer, { flag: 'wx' });
+    }
     videoBucket = createVideoBucket();
-    uploadStream = videoBucket.openUploadStreamWithId(videoStorageId, `${reelId}.mp4`, {
+    uploadStream = videoBucket.openUploadStreamWithId(sourceStorageId, `${reelId}.source.mp4`, {
       contentType: 'video/mp4'
     });
-    await pipeline(createReadStream(videoPath), uploadStream);
+    await pipeline(createReadStream(sourcePath), uploadStream);
     videoStored = true;
     const account = await InstagramAccount.findOne({ instagramAccountId: accountId }).select('_id').lean();
     const reel = await InstagramReel.create({
-      _id: reelId, accountId: account._id, videoPath, videoStorageId, videoUrl: getStagedPublicUrl(reelId),
+      _id: reelId, accountId: account._id, sourceStorageId, videoUrl: getStagedPublicUrl(reelId),
       filename: safeFilename,
-      videoMetadata: { fileSizeBytes: fileBuffer.length, sourceType: 'upload' }
+      videoMetadata: { fileSizeBytes: uploadedSize, sourceType: 'upload' },
+      status: 'processing'
     });
+    await fs.rm(sourcePath, { force: true });
+    if (startProcessing) {
+      void processInstagramStagedReels({ createVideoBucket }).catch((error) => {
+        console.error('Instagram Reel background processing failed:', error.message);
+      });
+    }
     return reel;
   } catch (error) {
     if (uploadStream && !videoStored) {
@@ -255,17 +289,95 @@ export async function stageInstagramReel({
     }
     if (videoStored) {
       try {
-        await videoBucket.delete(videoStorageId);
+        await videoBucket.delete(sourceStorageId);
       } catch (cleanupError) {
         console.error('Instagram Reel GridFS cleanup failed:', cleanupError.message);
       }
     }
     await Promise.all([
-      fs.rm(sourcePath, { force: true }),
-      fs.rm(videoPath, { force: true })
+      fs.rm(sourcePath, { force: true })
     ]);
     throw error;
   }
+}
+
+async function processInstagramStagedReel(reel, { createVideoBucket }) {
+  const reelId = String(reel._id);
+  const sourcePath = path.join(STAGING_DIRECTORY, `${reelId}.source.mp4`);
+  const videoPath = path.join(STAGING_DIRECTORY, `${reelId}.mp4`);
+  const videoStorageId = new mongoose.Types.ObjectId();
+  let videoBucket;
+  let uploadStream;
+  let videoStored = false;
+  try {
+    await fs.mkdir(STAGING_DIRECTORY, { recursive: true });
+    videoBucket = createVideoBucket();
+    const source = await videoBucket.find({ _id: reel.sourceStorageId }).next();
+    if (!source) throw new Error('Staged Reel source is missing. Restage the video.');
+    await pipeline(
+      videoBucket.openDownloadStream(reel.sourceStorageId),
+      createWriteStream(sourcePath, { flags: 'wx' })
+    );
+    await normalizeInstagramReel(sourcePath, videoPath);
+    uploadStream = videoBucket.openUploadStreamWithId(videoStorageId, `${reelId}.mp4`, {
+      contentType: 'video/mp4'
+    });
+    await pipeline(createReadStream(videoPath), uploadStream);
+    videoStored = true;
+    await InstagramReel.updateOne(
+      { _id: reel._id, status: 'preparing' },
+      {
+        $set: {
+          videoPath,
+          videoStorageId,
+          status: 'staged',
+          error: ''
+        },
+        $unset: { sourceStorageId: 1 }
+      }
+    );
+    await videoBucket.delete(reel.sourceStorageId);
+  } catch (error) {
+    if (uploadStream && !videoStored) {
+      try { await uploadStream.abort(); } catch {}
+    }
+    if (videoStored) {
+      try { await videoBucket.delete(videoStorageId); } catch {}
+    }
+    await InstagramReel.updateOne(
+      { _id: reel._id, status: 'preparing' },
+      { $set: { status: 'failed', error: error.message || 'Could not prepare this Reel.' } }
+    );
+    console.error('Instagram Reel preparation failed:', { reelId, error: error.message });
+  } finally {
+    await Promise.all([
+      fs.rm(sourcePath, { force: true }),
+      fs.rm(videoPath, { force: true })
+    ]);
+  }
+}
+
+export async function processInstagramStagedReels({
+  createVideoBucket = getInstagramVideoBucket,
+  now = new Date()
+} = {}) {
+  const staleBefore = new Date(now.getTime() - PROCESSING_LEASE_MS);
+  const reel = await InstagramReel.findOneAndUpdate(
+    {
+      sourceStorageId: { $ne: null },
+      $or: [
+        { status: 'processing', processingStartedAt: null },
+        { status: 'processing', processingStartedAt: { $exists: false } },
+        { status: 'processing', processingStartedAt: { $lte: staleBefore } },
+        { status: 'preparing', processingStartedAt: { $lte: staleBefore } }
+      ]
+    },
+    { $set: { status: 'preparing', processingStartedAt: now } },
+    { new: true }
+  ).lean();
+  if (!reel) return false;
+  await processInstagramStagedReel(reel, { createVideoBucket });
+  return true;
 }
 
 export async function getStagedVideoSource(reelId, { createVideoBucket = getInstagramVideoBucket } = {}) {
@@ -306,7 +418,7 @@ export async function deleteInstagramReel(reelId, {
   const reel = await InstagramReel.findOneAndDelete({
     _id: reelId,
     status: { $in: ['staged', 'failed'] }
-  }).select('videoPath videoStorageId');
+  }).select('videoPath videoStorageId sourceStorageId');
   if (!reel) return false;
 
   const cleanupErrors = [];
@@ -330,6 +442,13 @@ export async function deleteInstagramReel(reelId, {
       if (storedVideo) await bucket.delete(reel.videoStorageId);
     } catch (error) {
       cleanupErrors.push(error);
+    }
+    if (reel.sourceStorageId) {
+      try {
+        await createVideoBucket().delete(reel.sourceStorageId);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
     }
   }
   if (cleanupErrors.length) {
