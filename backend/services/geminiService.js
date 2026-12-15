@@ -128,6 +128,26 @@ export function buildRecentTopicPrompt(recentVideos = []) {
   return `Recent video titles to avoid: ${JSON.stringify(recentTitles)}. Choose a completely distinct angle or subtopic, not just different wording. Do not reuse the same central fact, story, person, event, or takeaway. Compare against these recent topics and hooks: ${JSON.stringify(recentTopics)}.`;
 }
 
+export function buildExperimentConstraints(experiment, profile = {}, blueprint = {}) {
+  if (!experiment) return 'No active experiment: preserve the locked winning formula and do not invent simultaneous changes.';
+  return `Active Level ${experiment.levelTarget} experiment. Change ONLY ${experiment.variableChanged}; hypothesis: ${experiment.hypothesis}. Keep all other creative variables, channel voice, visual identity, sign-off, and the established daily IST upload time (${profile.publishTimeIst || 'configured channel schedule'}) unchanged. Preserve locked title suffix ${JSON.stringify(blueprint.titleSuffix || '')}, fixed description footer ${JSON.stringify(blueprint.fixedDescriptionFooter || '')}, and core tags ${JSON.stringify(blueprint.coreTags || [])}.`;
+}
+
+export function enforceChannelMetadataLocks(result, blueprint = {}) {
+  const suffix = String(blueprint.titleSuffix || '').trim();
+  const title = String(result.title || '').trim();
+  const footer = String(blueprint.fixedDescriptionFooter || '').trim();
+  const description = String(result.description || '').trim();
+  return {
+    ...result,
+    title: suffix && !title.endsWith(suffix) ? `${title} ${suffix}` : title,
+    description: footer && !description.endsWith(footer)
+      ? `${description}${description ? '\n\n' : ''}${footer}`
+      : description,
+    tags: [...new Set([...(result.tags || []), ...(blueprint.coreTags || [])])]
+  };
+}
+
 function normalizedVisualQuery(query) {
   return String(query || '').toLocaleLowerCase().replace(/[\p{P}\p{S}]/gu, ' ').trim().replace(/\s+/g, ' ');
 }
@@ -591,15 +611,28 @@ export async function generateShort(channelId, { onWriting } = {}) {
   ]);
   if (!profile) throw new Error(`Channel profile not found for ${channelId}.`);
   const learningEnabled = Boolean(memory?.selfCorrectionEnabled);
-  const rules = learningEnabled ? (memory.mistakeRules || []).join('\n') : '';
   const tactics = learningEnabled ? (memory.winningTactics || []).join('\n') : '';
   const winningBlueprint = learningEnabled ? memory?.winningBlueprint : '';
   const scorecard = learningEnabled ? memory?.performanceScorecard || [] : [];
   const nextVideoStrategy = learningEnabled ? memory?.nextVideoStrategy : '';
+  const formatState = memory?.formatStates?.shorts || {};
+  const activeExperiment = learningEnabled ? formatState.activeExperiment : null;
+  const audienceProfile = learningEnabled ? (formatState.audienceProfile || {}) : {};
+  const lockedWinningFormula = learningEnabled ? (formatState.lockedWinningFormula || {}) : {};
+  const blacklistedExperiments = learningEnabled ? (formatState.blacklistedExperiments || []) : [];
+  const rules = learningEnabled
+    ? [...(memory.mistakeRules || []), ...blacklistedExperiments.map((item) =>
+      `BLACKLISTED: ${item.variableChanged} - ${item.hypothesis} (${item.reason})`
+    )].join('\n')
+    : '';
   const blueprint = profile.metadataBlueprint || {};
+  const experimentInstruction = buildExperimentConstraints(activeExperiment, profile, blueprint);
   const prompt = `Return only valid JSON with keys hook,topic,title,script,loopEnding,description,tags,scenes,subtitleBeats.
 Create one YouTube Short for channel ${profile.channelTitle}. Niche: ${profile.niche}. Language: ${profile.language}.
 Tone: ${profile.toneAndStyle}. Channel visual search prefix: ${profile.visualKeywordsPrefix || '(none)'}.
+Format state: Level ${formatState.experimentLevel || 0} (Shorts only; never compare this baseline with long-form videos). Audience profile: ${JSON.stringify(audienceProfile)}. Locked repeatable formula: ${JSON.stringify(lockedWinningFormula)}.
+${experimentInstruction}
+Permanent blacklisted experiments and anti-patterns: ${JSON.stringify(blacklistedExperiments)}. Treat these as strict prohibitions. Keep cultural references, language, and examples aligned with the actual audience profile; use external audience themes only when niche-relevant. If planning a recurring series, keep full-length episodes in chronological order in one unified series playlist, never mix short clips into that playlist, and use a clean show title plus a detailed search-friendly description.
 Create a fresh, specific topic that is not a duplicate or near-duplicate in meaning of any item in this strict do-not-repeat list. ${buildRecentTopicPrompt(recentVideos)} If your first idea overlaps, choose a different topic before writing.
 Write a natural 55-70 word spoken script (target 62; count words separated by spaces) as exactly 5 complete chronological sentences, one per scene, with 11-14 words in every sentence. The total video is about 30 seconds, with each scene lasting about 6 seconds. The spoken opening and on-screen hook land in 0-2 seconds; body beats progress naturally and the loop-ending sentence belongs in the final scene. The first sentence must open in the middle of an action using a surprising contrast, a concrete number, or a strong curiosity gap. The title is metadata only: never read it aloud, repeat it verbatim, or use it as the opening sentence. Start the spoken script directly with the story action. Make the separate on-screen hook a 2-4 word visual curiosity label, at most 24 characters, that complements rather than repeats the opening spoken caption. Do not begin the hook or script with "Doston aaj hum baat karenge", "Hello guys", or "Kya aap jaante hain" (including close variants).
 Keep the middle sentences crisp and specific, revealing a new detail or question with each beat. The final sentence is the seamless-loop ending: write it so its grammar and rhythm flow directly back into the opening sentence when the video restarts. Set loopEnding to that exact final sentence.
@@ -636,14 +669,7 @@ Do not invent channel analytics or claim unsupported facts.`;
   result.scenePrompts = normalizeScenePrompts(result, profile);
   result.visualQueries = normalizeVisualQueries(result, profile);
   result.subtitleBeats = normalizeSubtitleBeats(result.script, result.subtitleBeats);
-  const suffix = String(blueprint.titleSuffix || '').trim();
-  const title = String(result.title).trim();
-  result.title = suffix && title.endsWith(suffix) ? title : `${title}${suffix ? ` ${suffix}` : ''}`;
-  const footer = String(blueprint.fixedDescriptionFooter || '').trim();
-  const description = String(result.description || '').trim();
-  result.description = footer && !description.endsWith(footer) ? `${description}${description ? '\n\n' : ''}${footer}` : description;
-  result.tags = [...new Set([...(result.tags || []), ...(blueprint.coreTags || [])])];
-  return result;
+  return enforceChannelMetadataLocks(result, blueprint);
 }
 
 export async function chatWithGemini(channelId, message, history = []) {

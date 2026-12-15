@@ -5,7 +5,7 @@ import ChannelProfile from '../models/ChannelProfile.js';
 import YouTubeCredential from '../models/YouTubeCredential.js';
 import VideoLog from '../models/VideoLog.js';
 import {
-  buildShortUploadRequest, fetchAnalyticsMetrics, fetchRecentVideoAnalytics, fetchOmesVideoContext, getCachedChannelStats, getChannelAuth, getChannelVideosHistory, hasCompletePublicMetadata,
+  buildShortUploadRequest, fetchAnalyticsMetrics, fetchChannelDiscoveryInsights, fetchRecentVideoAnalytics, fetchOmesVideoContext, getCachedChannelStats, getChannelAuth, getChannelVideosHistory, hasCompletePublicMetadata, inferYouTubeVideoFormat,
   optimizeAndPublishLatestVideo, persistChannelStats, sanitizeYoutubeTags, updateChannelVideoMetadata
 } from './youtubeService.js';
 
@@ -82,7 +82,7 @@ test('sanitizes YouTube tags and keeps their combined length under 450 character
   assert.deepEqual(boundaryTags, ['a'.repeat(449)]);
 });
 
-test('queries only supported per-video YouTube Analytics metrics', async () => {
+test('queries retention and subscriber Analytics metrics independently', async () => {
   const queries = [];
   const metrics = await fetchAnalyticsMetrics('auth', 'UCchannel', ['video-1'], (options) => {
     assert.deepEqual(options, { version: 'v2', auth: 'auth' });
@@ -90,26 +90,73 @@ test('queries only supported per-video YouTube Analytics metrics', async () => {
       reports: {
         query: async (params) => {
           queries.push(params);
-          return { data: { rows: [['video-1', 18, 72, 15]] } };
+          return { data: { rows: [params.metrics.startsWith('averageViewDuration')
+            ? ['video-1', 18, 72, 15]
+            : ['video-1', 2]] } };
         }
       }
     };
   });
 
-  assert.equal(queries.length, 1);
+  assert.equal(queries.length, 2);
   assert.equal(queries[0].metrics, 'averageViewDuration,averageViewPercentage,estimatedMinutesWatched');
   assert.doesNotMatch(queries[0].metrics, /impressions|impressionClickThroughRate/);
+  assert.equal(queries[1].metrics, 'subscribersGained');
   assert.deepEqual(metrics.get('video-1'), {
     averageViewDuration: 18,
     retention: 72,
-    watchTimeMinutes: 15
+    watchTimeMinutes: 15,
+    subscriberGain: 2
   });
+});
+
+test('maps available traffic-source, search-term, viewer-type and demographic reports', async () => {
+  const insights = await fetchChannelDiscoveryInsights('UCchannel', {
+    getAuth: async () => 'auth',
+    makeAnalytics: () => ({
+      reports: {
+        query: async ({ dimensions }) => {
+          if (dimensions === 'insightTrafficSourceType') return { data: { rows: [
+            ['YT_SEARCH', 5, 10], ['SUGGESTED_VIDEO', 95, 90]
+          ] } };
+          if (dimensions === 'viewerType') return { data: { rows: [
+            ['NEW', 40], ['CASUAL', 35], ['REGULAR', 25]
+          ] } };
+          if (dimensions === 'ageGroup,gender') return { data: { rows: [
+            ['AGE_25_34', 'FEMALE', 60], ['AGE_35_44', 'MALE', 40]
+          ] } };
+          if (dimensions === 'country') return { data: { rows: [['IN', 90], ['US', 10]] } };
+          return { data: { rows: [['YT_SEARCH', 'how to grow basil', 5]] } };
+        }
+      }
+    })
+  });
+  assert.equal(insights.signals.weakYouTubeSearch, true);
+  assert.equal(insights.viewerTypes.newShare, 0.4);
+  assert.equal(insights.viewerTypes.casualShare, 0.35);
+  assert.equal(insights.viewerTypes.regularShare, 0.25);
+  assert.deepEqual(insights.searchTerms, ['how to grow basil']);
+  assert.equal(insights.demographics[0].ageGroup, 'AGE_25_34');
+  assert.equal(insights.regions[0].country, 'IN');
+});
+
+test('does not mix short-duration videos into Shorts baselines without a Shorts marker', () => {
+  assert.equal(inferYouTubeVideoFormat({
+    contentDetails: { duration: 'PT45S' }, snippet: { title: 'Unmarked upload', tags: [] }
+  }), 'unknown');
+  assert.equal(inferYouTubeVideoFormat({
+    contentDetails: { duration: 'PT45S' }, snippet: { title: 'An actual Short #Shorts', tags: [] }
+  }), 'shorts');
+  assert.equal(inferYouTubeVideoFormat({
+    contentDetails: { duration: 'PT3M1S' }, snippet: { title: 'Full episode', tags: [] }
+  }), 'longForm');
 });
 
 test('fetches recent video analytics from the uploads playlist instead of Search API', async () => {
   const requests = [];
   const analytics = new Map([['video-1', {
-    impressions: 120, ctr: 4.5, averageViewDuration: 18, retention: 72, watchTimeMinutes: 15
+    impressions: 120, ctr: 4.5, averageViewDuration: 18, retention: 72, watchTimeMinutes: 15,
+    uniqueViewers: 42, subscriberGain: 3
   }]]);
   const videos = await fetchRecentVideoAnalytics('UCchannel', 30, {
     getAuth: async (channelId) => {
@@ -136,6 +183,7 @@ test('fetches recent video analytics from the uploads playlist instead of Search
             requests.push({ method: 'videos.list', params });
             return { data: { items: [{
               id: 'video-1',
+              contentDetails: { duration: 'PT30S' },
               snippet: { title: 'Recent Short', tags: ['tag'], publishedAt: '2026-12-06T10:00:00Z' },
               statistics: { viewCount: '50', likeCount: '3' }
             }] } };
@@ -160,8 +208,10 @@ test('fetches recent video analytics from the uploads playlist instead of Search
   assert.deepEqual(requests[1].params, {
     part: ['contentDetails'], playlistId: 'uploads-id', maxResults: 30
   });
+  assert.deepEqual(requests[2].params.part, ['snippet', 'statistics', 'contentDetails']);
   assert.deepEqual(videos, [{
     videoId: 'video-1',
+    format: 'unknown',
     title: 'Recent Short',
     tags: ['tag'],
     publishedAt: '2026-12-06T10:00:00Z',
@@ -170,6 +220,8 @@ test('fetches recent video analytics from the uploads playlist instead of Search
     ctr: 4.5,
     averageViewDuration: 18,
     retention: 72,
+    uniqueViewers: 42,
+    subscriberGain: 3,
     likes: 3,
     watchTimeMinutes: 15
   }]);

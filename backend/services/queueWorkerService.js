@@ -404,7 +404,7 @@ async function publishChannel(channelId, profile, {
       jobDir
     );
     await VideoLog.create({
-      channelId, videoId, topic: generated.topic, title: generated.title, hook: generated.hook,
+      channelId, videoId, format: 'shorts', topic: generated.topic, title: generated.title, hook: generated.hook,
       script: generated.script, tags: generated.tags, visualMediaIds: render.visualMediaIds,
       privacyStatus: profile.automation.privacyStatus,
       publishedAt: new Date()

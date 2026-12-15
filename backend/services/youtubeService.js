@@ -308,7 +308,8 @@ export async function fetchAnalyticsMetrics(auth, channelId, videoIds, makeAnaly
   const endDate = new Date().toISOString().slice(0, 10);
   const startDate = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
   const reports = await Promise.all([
-    { metrics: 'averageViewDuration,averageViewPercentage,estimatedMinutesWatched', fields: ['averageViewDuration', 'retention', 'watchTimeMinutes'] }
+    { metrics: 'averageViewDuration,averageViewPercentage,estimatedMinutesWatched', fields: ['averageViewDuration', 'retention', 'watchTimeMinutes'] },
+    { metrics: 'subscribersGained', fields: ['subscriberGain'] }
   ].map(async ({ metrics, fields }) => {
     try {
       const report = await analytics.reports.query({
@@ -335,6 +336,98 @@ export async function fetchAnalyticsMetrics(auth, channelId, videoIds, makeAnaly
   return result;
 }
 
+export async function fetchChannelDiscoveryInsights(channelId, dependencies = {}) {
+  const getAuth = dependencies.getAuth || getChannelAuth;
+  const makeAnalytics = dependencies.makeAnalytics || ((auth) => google.youtubeAnalytics({ version: 'v2', auth }));
+  const auth = await getAuth(channelId);
+  const analytics = makeAnalytics(auth);
+  const endDate = new Date().toISOString().slice(0, 10);
+  const startDate = new Date(Date.now() - 28 * 86400000).toISOString().slice(0, 10);
+  const runReport = async (label, query) => {
+    try {
+      const report = await analytics.reports.query({
+        ids: 'channel==MINE', startDate, endDate, ...query
+      });
+      return report.data.rows || [];
+    } catch (error) {
+      if (error.code !== 400 && error.code !== 403) throw error;
+      console.warn(`YouTube ${label} insights unavailable for ${channelId}: ${error.message}`);
+      return [];
+    }
+  };
+  const [trafficRows, viewerRows, demographicRows, regionRows, searchRows] = await Promise.all([
+    runReport('traffic-source', {
+      dimensions: 'insightTrafficSourceType', metrics: 'views,estimatedMinutesWatched'
+    }),
+    runReport('viewer-type', { dimensions: 'viewerType', metrics: 'views' }),
+    runReport('demographic', { dimensions: 'ageGroup,gender', metrics: 'viewerPercentage' }),
+    runReport('region', { dimensions: 'country', metrics: 'viewerPercentage' }),
+    runReport('search-term', {
+      dimensions: 'insightTrafficSourceType,insightTrafficSourceDetail',
+      metrics: 'views',
+      filters: 'insightTrafficSourceType==YT_SEARCH'
+    })
+  ]);
+  const totalViewerTypes = viewerRows.reduce((sum, row) => sum + Number(row[1] || 0), 0);
+  const viewerTypeShares = Object.fromEntries(viewerRows.map(([type, views]) => [
+    String(type || '').toLowerCase(),
+    totalViewerTypes ? Number(views || 0) / totalViewerTypes : 0
+  ]));
+  const viewerTypes = {
+    newShare: viewerTypeShares.new || 0,
+    casualShare: viewerTypeShares.casual || 0,
+    regularShare: viewerTypeShares.regular || 0
+  };
+  const demographics = demographicRows.map(([ageGroup, gender, viewerPercentage]) => ({
+    ageGroup: String(ageGroup || ''),
+    gender: String(gender || ''),
+    viewerPercentage: Number(viewerPercentage || 0)
+  }));
+  const regions = regionRows
+    .map(([country, viewerPercentage]) => ({ country: String(country || ''), viewerPercentage: Number(viewerPercentage || 0) }))
+    .sort((left, right) => right.viewerPercentage - left.viewerPercentage);
+  const searchTerms = searchRows
+    .map((row) => ({ term: String(row[1] || '').trim(), views: Number(row[2] || 0) }))
+    .filter((item) => item.term)
+    .sort((left, right) => right.views - left.views)
+    .slice(0, 20)
+    .map((item) => item.term);
+  const trafficSources = trafficRows.map(([source, views, minutesWatched]) => ({
+    source: String(source || ''),
+    views: Number(views || 0),
+    minutesWatched: Number(minutesWatched || 0)
+  }));
+  const totalTrafficViews = trafficSources.reduce((sum, item) => sum + item.views, 0);
+  const searchViews = trafficSources.find((item) => item.source === 'YT_SEARCH')?.views || 0;
+  return {
+    trafficSources,
+    searchTerms,
+    demographics,
+    regions,
+    viewerTypes,
+    viewerMixAvailable: viewerRows.length > 0,
+    signals: {
+      weakYouTubeSearch: totalTrafficViews > 0 && searchViews / totalTrafficViews < 0.1
+    }
+  };
+}
+
+function durationSeconds(isoDuration = '') {
+  const match = String(isoDuration).match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!match) return 0;
+  return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+}
+
+export function inferYouTubeVideoFormat(video) {
+  const duration = durationSeconds(video.contentDetails?.duration);
+  if (duration > 180) return 'longForm';
+  const shortMarker = [video.snippet?.title, ...(video.snippet?.tags || [])]
+    .filter(Boolean)
+    .join(' ')
+    .match(/#shorts?\b/i);
+  return shortMarker ? 'shorts' : 'unknown';
+}
+
 export async function fetchRecentVideoAnalytics(channelId, limit = 30, dependencies = {}) {
   const getAuth = dependencies.getAuth || getChannelAuth;
   const makeYouTube = dependencies.makeYouTube || ((auth) => google.youtube({ version: 'v3', auth }));
@@ -346,13 +439,14 @@ export async function fetchRecentVideoAnalytics(channelId, limit = 30, dependenc
   if (!videoIds.length) return [];
 
   const [details, analyticsByVideo] = await Promise.all([
-    youtube.videos.list({ part: ['snippet', 'statistics'], id: videoIds }),
+    youtube.videos.list({ part: ['snippet', 'statistics', 'contentDetails'], id: videoIds }),
     fetchMetrics(auth, channelId, videoIds)
   ]);
   return (details.data.items || []).map((video) => {
     const analytics = analyticsByVideo.get(video.id) || {};
     return {
       videoId: video.id,
+      format: inferYouTubeVideoFormat(video),
       title: video.snippet?.title || '',
       tags: video.snippet?.tags || [],
       publishedAt: video.snippet?.publishedAt || '',
@@ -361,6 +455,8 @@ export async function fetchRecentVideoAnalytics(channelId, limit = 30, dependenc
       ctr: analytics.ctr || 0,
       averageViewDuration: analytics.averageViewDuration || 0,
       retention: analytics.retention || 0,
+      uniqueViewers: analytics.uniqueViewers || 0,
+      subscriberGain: analytics.subscriberGain || 0,
       likes: Number(video.statistics?.likeCount || analytics.likes || 0),
       watchTimeMinutes: analytics.watchTimeMinutes || 0
     };

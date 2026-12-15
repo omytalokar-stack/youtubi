@@ -159,6 +159,10 @@ export function AgentBrain() {
             : jobIsActive
               ? `In progress · ${jobStatus?.lastVideoTitle || 'Preparing this channel’s Short'}`
               : 'Idle · waiting for a manual or scheduled run';
+  const experimentFormats = [
+    { key: 'shorts' as const, label: 'Shorts' },
+    { key: 'longForm' as const, label: 'Long-form' }
+  ];
 
   return <div className="page-stack">
     <div className="page-heading-row"><div><div className="eyebrow"><span className="eyebrow-line" /> DIMAG · AGENT BRAIN</div><h1>Think sharper, every Short<span className="heading-period">.</span></h1><p className="page-subtitle">A channel-specific creative loop that remembers what works—and what to avoid.</p></div><div className="brain-status"><span className="online-dot" /> BRAIN ONLINE</div></div>
@@ -179,6 +183,31 @@ export function AgentBrain() {
     <div className="brain-grid">
       <section className="panel publish-panel"><div className="publish-orb"><Rocket size={22} /></div><span className="section-kicker">READY WHEN YOU ARE</span><h2>Create & publish<br />a Short now</h2><p>Dimag uses this channel’s creative blueprint and its own learning memory, then uploads directly to YouTube.</p><div className="publish-target"><span className="target-avatar">{profile?.channelTitle?.slice(0, 1) || 'Y'}</span><span><small>PUBLISHING TO</small><strong>{profile?.channelTitle || 'Select a channel'}</strong></span><span className={`privacy-pill privacy-${profile?.automation.privacyStatus || 'private'}`}>{(profile?.automation.privacyStatus || 'private').toUpperCase()}</span></div><button className="button button-primary publish-button" disabled={!channelId || publishing || publishInProgress} onClick={() => setConfirm(true)}>{publishing ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />} Create & Publish Short Now</button>{result && <div className={result.includes('started') ? 'publish-result' : 'publish-error'}>{result}</div>}</section>
       <section className="panel brain-memory-panel"><div className="section-heading"><div><span className="section-kicker">CHANNEL MEMORY</span><h2>What Dimag remembers</h2></div><button className={`switch small-switch ${brain?.selfCorrectionEnabled ? 'switch-on' : ''}`} role="switch" aria-label="Toggle self correction" aria-checked={brain?.selfCorrectionEnabled || false} disabled={busy || !brain} onClick={toggleLearning}><span /></button></div><div className="learning-state"><span className={brain?.selfCorrectionEnabled ? 'learning-icon' : 'learning-icon paused'}><Sparkles size={14} /></span><span><strong>Self-correction {brain?.selfCorrectionEnabled ? 'on' : 'paused'}</strong><small>Recent tactics and guardrails influence new scripts.</small></span></div>
+        <div className="experiment-grid">{experimentFormats.map(({ key, label }) => {
+          const state = brain?.formatStates?.[key];
+          const active = state?.activeExperiment;
+          const formula = state?.lockedWinningFormula || {};
+          const formulaText = [
+            formula.hookStyle && `Hook: ${formula.hookStyle}`,
+            formula.themeBucket && `Theme: ${formula.themeBucket}`,
+            formula.pacing && `Pacing: ${formula.pacing}`,
+            formula.metadataStructure && `Metadata: ${formula.metadataStructure}`,
+            formula.seriesPattern && `Series: ${formula.seriesPattern}`,
+            formula.topSearchTerms?.length && `Search: ${formula.topSearchTerms.join(', ')}`
+          ].filter(Boolean).join(' · ');
+          const audience = state?.audienceProfile || {};
+          return <section className="experiment-card" key={key}>
+            <div className="experiment-card-heading"><strong>{label}</strong><span>LEVEL {state?.experimentLevel || 0}</span></div>
+            <div className="experiment-level">Experiment Level {state?.experimentLevel || 0}</div>
+            <div className="experiment-detail"><b>{active ? `Testing ${active.variableChanged}` : state?.experimentLevel ? 'Holding winning formula' : 'Baseline learning'}</b>
+              <span>{active?.diagnosisTrigger || 'No active test; the current format baseline remains isolated.'}</span>
+            </div>
+            {active && <div className="experiment-detail"><b>Hypothesis · Level {active.levelTarget}</b><span>{active.hypothesis} · {active.videosTested.length}/{active.minVideosToEvaluate} videos · {active.evaluationWindowDays}-day window. {active.evaluationStatus || 'Collecting evaluation-window uploads.'}</span></div>}
+            <div className="experiment-detail"><b>Locked repeatable formula</b><span>{formulaText || 'Not established yet.'}</span></div>
+            <div className="experiment-detail"><b>Audience alignment</b><span>{[audience.ageGroup, audience.primaryRegion, audience.primaryLanguage, audience.peakActiveWindowIst && `Peak ${audience.peakActiveWindowIst} IST`, ...(audience.externalAudienceThemes || [])].filter(Boolean).join(' · ') || 'Audience insights will appear when YouTube provides them.'}</span></div>
+            <div className="experiment-detail"><b>Blacklisted tactics · {state?.blacklistedExperiments?.length || 0}</b><span>{state?.blacklistedExperiments?.slice(-3).reverse().map((item) => `${item.variableChanged}: ${item.hypothesis}`).join(' · ') || 'None'}</span></div>
+          </section>;
+        })}</div>
         <div className="memory-list"><div className="memory-title"><span className="memory-bullet green" /><strong>Winning formula</strong></div><div className="memory-item">{brain?.winningBlueprint || 'The channel blueprint will be learned from recent video performance before the next Short.'}</div></div>
         <div className="memory-list"><div className="memory-title"><span className="memory-bullet green" /><strong>Winning tactics</strong><span className="memory-count">{brain?.winningTactics.length || 0}</span><button onClick={() => setItemType('tactic')} aria-label="Add winning tactic"><Plus size={15} /></button></div>
           {brain?.winningTactics.length ? brain.winningTactics.slice(-4).reverse().map((item, index) => <div className="memory-item" key={`${item}-${index}`}>{item}</div>) : <div className="memory-empty">No tactics yet. The brain learns before each Short.</div>}
@@ -186,7 +215,7 @@ export function AgentBrain() {
           {brain?.mistakeRules.length ? brain.mistakeRules.slice(-4).reverse().map((item, index) => <div className="memory-item" key={`${item}-${index}`}>{item}</div>) : <div className="memory-empty">Rules from analytics audits show up here.</div>}
         </div><div className="memory-list"><div className="memory-title"><span className="memory-bullet green" /><strong>Next-video strategy</strong></div><div className="memory-item">{brain?.nextVideoStrategy || 'Performance-based strategy will appear after the first learning pass.'}</div></div>
         <div className="memory-list"><div className="memory-title"><span className="memory-bullet amber" /><strong>Recent performance scorecard</strong></div>
-          {brain?.performanceScorecard?.length ? brain.performanceScorecard.slice(0, 5).map((video) => <div className="memory-item" key={video.videoId}><strong>{video.classification === 'winner' ? 'Winner' : 'Underperformer'} · </strong>{video.title} — {video.views.toLocaleString()} views, {video.impressions.toLocaleString()} impressions, {video.ctr.toFixed(1)}% CTR, {video.averageViewDuration.toFixed(1)}s average view, {video.retention.toFixed(1)}% retention, {video.likes.toLocaleString()} likes</div>) : <div className="memory-empty">No recent performance records yet.</div>}
+          {brain?.performanceScorecard?.length ? brain.performanceScorecard.slice(0, 5).map((video) => <div className="memory-item" key={video.videoId}><strong>{video.format === 'longForm' ? 'Long-form' : 'Shorts'} · {video.classification === 'winner' ? 'Winner' : 'Underperformer'} · </strong>{video.title} — {video.views.toLocaleString()} views, {video.uniqueViewers?.toLocaleString() || 'N/A'} unique viewers, {video.impressions.toLocaleString()} impressions, {video.ctr.toFixed(1)}% CTR, {video.averageViewDuration.toFixed(1)}s average view, {video.retention.toFixed(1)}% retention, {video.likes.toLocaleString()} likes</div>) : <div className="memory-empty">No recent performance records yet.</div>}
         </div><div className="memory-sync"><span><Circle size={7} fill="currentColor" /> {brain?.lastAutoAuditAt ? `Last learning pass ${new Date(brain.lastAutoAuditAt).toLocaleDateString()}` : 'Awaiting first performance audit'}</span><span>ONLY THIS CHANNEL</span></div>
       </section>
     </div>

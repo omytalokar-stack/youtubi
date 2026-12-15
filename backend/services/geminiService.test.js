@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildRecentTopicPrompt,
+  buildExperimentConstraints,
   buildNarrationSegments,
   buildSubtitleBeatTimestamps,
   buildWordBeatTimestamps,
@@ -9,6 +10,7 @@ import {
   generateCanvasAnimations,
   generateStoryboard,
   generateScriptDraft,
+  enforceChannelMetadataLocks,
   normalizeScenePrompts,
   normalizeSubtitleBeats,
   normalizeVisualQueries,
@@ -47,6 +49,27 @@ const validDraft = (overrides = {}) => {
     ...overrides
   };
 };
+
+test('limits an active test to one variable and preserves locked channel metadata', () => {
+  const prompt = buildExperimentConstraints(
+    { levelTarget: 2, variableChanged: 'titlePattern', hypothesis: 'Match real search phrases.' },
+    { publishTimeIst: '16:00' },
+    { titleSuffix: '| VISVAKARTA', fixedDescriptionFooter: 'Official channel', coreTags: ['brand'] }
+  );
+  assert.match(prompt, /Change ONLY titlePattern/);
+  assert.match(prompt, /16:00/);
+  assert.match(prompt, /\| VISVAKARTA/);
+  assert.match(prompt, /Official channel/);
+  assert.match(prompt, /"brand"/);
+
+  const locked = enforceChannelMetadataLocks(
+    { title: 'Search title', description: 'Useful detail', tags: ['search'] },
+    { titleSuffix: '| VISVAKARTA', fixedDescriptionFooter: 'Official channel', coreTags: ['brand'] }
+  );
+  assert.equal(locked.title, 'Search title | VISVAKARTA');
+  assert.equal(locked.description, 'Useful detail\n\nOfficial channel');
+  assert.deepEqual(locked.tags, ['search', 'brand']);
+});
 
 test('propagates Gemini script provider errors instead of substituting an offline draft', async () => {
   const providerError = Object.assign(

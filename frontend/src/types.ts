@@ -56,6 +56,7 @@ export type Brain = {
   performanceScorecard: {
     videoId: string;
     title: string;
+    format?: 'shorts' | 'longForm';
     classification: 'winner' | 'underperformer';
     score: number;
     views: number;
@@ -63,10 +64,60 @@ export type Brain = {
     ctr: number;
     averageViewDuration: number;
     retention: number;
+    uniqueViewers?: number;
+    subscriberGain?: number;
     likes: number;
     publishedAt: string | null;
   }[];
+  formatStates?: Partial<Record<'shorts' | 'longForm', FormatBrainState>>;
   lastAutoAuditAt: string | null;
+};
+export type FormatBrainState = {
+  experimentLevel: number;
+  audienceProfile?: {
+    ageGroup?: string;
+    genderSplit?: Record<string, number>;
+    primaryRegion?: string;
+    primaryLanguage?: string;
+    viewerMix?: { newShare?: number; casualShare?: number; regularShare?: number };
+    lifeStageInterests?: string[];
+    peakActiveWindowIst?: string;
+    externalAudienceThemes?: string[];
+    crossFormatReadiness?: string;
+  };
+  lockedWinningFormula?: {
+    hookStyle?: string;
+    themeBucket?: string;
+    pacing?: string;
+    optimalLengthSeconds?: number;
+    metadataStructure?: string;
+    topSearchTerms?: string[];
+    seriesPattern?: string;
+    signOff?: string;
+    levelUnlocked?: number;
+  };
+  activeExperiment?: {
+    id: string;
+    format: 'shorts' | 'longForm';
+    contentBucket: string;
+    levelTarget: number;
+    hypothesis: string;
+    variableChanged: 'hookStyle' | 'titlePattern' | 'topicBucket' | 'pacingLoop';
+    diagnosisTrigger: string;
+    startedAt: string | null;
+    evaluationWindowDays: number;
+    minVideosToEvaluate: number;
+    evaluationStatus?: string;
+    videosTested: { videoId: string }[];
+  } | null;
+  blacklistedExperiments?: {
+    hypothesis: string;
+    variableChanged: string;
+    antiPattern: string;
+    reason: string;
+    blacklistedAt: string;
+  }[];
+  plateauState?: { consecutiveStalls: number; holdUntil: string | null };
 };
 export type Video = {
   videoId: string;

@@ -279,6 +279,14 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .learning-state > span:last-child { display: flex; flex-direction: column; gap: 4px; }
 .learning-state strong { color: var(--text); font-size: 10px; font-weight: 600; }
 .learning-state small { color: var(--muted); font-size: 9px; }
+.experiment-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 15px; }
+.experiment-card { min-width: 0; padding: 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+.experiment-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 9px; }
+.experiment-card-heading strong { color: var(--text); font-size: 10px; }
+.experiment-card-heading span { color: var(--accent); font: 8px 'DM Mono', monospace; }
+.experiment-level { margin-top: 7px; color: var(--accent); font: 600 11px Manrope, sans-serif; }
+.experiment-detail { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; color: var(--subtle); font-size: 8px; line-height: 1.45; overflow-wrap: anywhere; }
+.experiment-detail b { color: var(--muted); font-size: 8px; font-weight: 600; }
 .memory-list { padding: 0 0 13px; }
 .memory-list + .memory-list { padding-top: 13px; border-top: 1px solid var(--line-soft); }
 .memory-title { display: flex; align-items: center; gap: 7px; }
@@ -651,6 +659,7 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
   .pipeline-line { display: none; }
   .pipeline-copy strong { font-size: 9px; }
   .brain-grid, .settings-layout { grid-template-columns: 1fr; }
+  .experiment-grid { grid-template-columns: 1fr; }
   .schedule-settings-form { grid-template-columns: 1fr; }
   .publish-panel { min-height: 0; }
   .prompt-grid { grid-template-columns: 1fr; width: min(100%, 330px); }

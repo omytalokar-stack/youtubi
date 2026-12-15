@@ -12,7 +12,7 @@ const blank: ChannelDNAForm = {
 };
 
 export function ChannelDNA() {
-  const { profile, saveProfile, channels, channelId, setNotice } = useApp();
+  const { profile, brain, saveProfile, channels, channelId, setNotice } = useApp();
   const [form, setForm] = useState<ChannelDNAForm>(blank);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -66,6 +66,23 @@ export function ChannelDNA() {
           <div className="form-grid">
             <label className="field"><span>Upload visibility</span><select value={form.automation.privacyStatus} onChange={(event) => update('automation', { ...form.automation, privacyStatus: event.target.value as Profile['automation']['privacyStatus'] })}><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label>
           </div>
+        </section>
+        <section className="panel form-panel">
+          <div className="section-heading"><div><span className="section-kicker">04 — AUDIENCE LEARNING</span><h2>Format-specific audience signals</h2></div><span className="locked-badge"><LockKeyhole size={12} /> ANALYTICS-LED</span></div>
+          <div className="experiment-grid">{[
+            { key: 'shorts' as const, label: 'Shorts' },
+            { key: 'longForm' as const, label: 'Long-form' }
+          ].map(({ key, label }) => {
+            const state = brain?.formatStates?.[key];
+            const audience = state?.audienceProfile;
+            return <div className="experiment-card" key={key}>
+              <div className="experiment-card-heading"><strong>{label}</strong><span>LEVEL {state?.experimentLevel || 0}</span></div>
+              <div className="experiment-detail"><b>Known audience</b><span>{[audience?.ageGroup, audience?.primaryRegion, audience?.primaryLanguage].filter(Boolean).join(' · ') || 'Waiting for available YouTube audience reports.'}</span></div>
+              <div className="experiment-detail"><b>Peak viewing window</b><span>{audience?.peakActiveWindowIst ? `${audience.peakActiveWindowIst} IST` : 'Not available from the current connected reports.'}</span></div>
+              <div className="experiment-detail"><b>External themes</b><span>{audience?.externalAudienceThemes?.join(', ') || 'Not inferred without supporting source data.'}</span></div>
+            </div>;
+          })}</div>
+          <p className="page-subtitle">Shorts and long-form performance are benchmarked independently. Audience fields stay blank when YouTube does not provide reliable report data.</p>
         </section>
         <div className="form-actions"><span className="save-hint">{saved && <><Check size={14} /> Changes saved for this channel</>}</span><button className="button button-primary" disabled={saving || !channelId}>{saving ? 'Saving…' : <><Save size={15} /> Save channel DNA</>}</button></div>
       </div>
