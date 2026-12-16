@@ -9,7 +9,8 @@ import channelRoutes from './routes/channelRoutes.js';
 import automationRoutes from './routes/automationRoutes.js';
 import instagramRoutes from './routes/instagramRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
-import { runScheduledTrigger } from './services/queueWorkerService.js';
+import { purgeStaleRenderLocks, runScheduledTrigger } from './services/queueWorkerService.js';
+import { createHealthRouter } from './routes/healthRoutes.js';
 import { processInstagramStagedReels, runInstagramScheduledTrigger } from './services/instagramService.js';
 import { createApiRateLimiter } from './middleware/rateLimiter.js';
 
@@ -19,14 +20,7 @@ app.set('trust proxy', 1);
 app.use(createCorsMiddleware());
 app.use(express.json({ limit: '1mb' }));
 app.use(createApiRateLimiter());
-app.get('/api/health', (req, res) => {
-  const connected = mongoose.connection.readyState === 1;
-  res.status(connected ? 200 : 503).json({
-    status: connected ? 'ok' : 'unavailable',
-    service: 'Dimag AI V2',
-    database: connected ? 'connected' : 'disconnected'
-  });
-});
+app.use(createHealthRouter());
 app.use((req, res, next) => {
   if (mongoose.connection.readyState === 1) return next();
   return res.status(503).json({
@@ -69,13 +63,30 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
-function startServer() {
+async function startServer() {
+  if (mongoose.connection.readyState === 1) {
+    try {
+      await purgeStaleRenderLocks();
+    } catch (error) {
+      console.error('Unable to purge stale render locks during startup:', error.message);
+    }
+  }
   server = app.listen(port, () => console.info(`Dimag AI V2 API listening on ${port}.`));
   scheduledWorkerTimer = setInterval(() => {
     if (mongoose.connection.readyState !== 1) return;
-    runScheduledTrigger().catch((error) => {
-      console.error('Internal scheduled worker check failed:', error);
-    });
+    (async () => {
+      try {
+        await purgeStaleRenderLocks();
+      } catch (error) {
+        console.error('Unable to purge stale render locks before scheduled worker check:', error.message);
+        return;
+      }
+      try {
+        await runScheduledTrigger();
+      } catch (error) {
+        console.error('Internal scheduled worker check failed:', error);
+      }
+    })();
     runInstagramScheduledTrigger().catch((error) => {
       console.error('Internal Instagram scheduled worker check failed:', error);
     });
@@ -86,9 +97,11 @@ function startServer() {
   scheduledWorkerTimer.unref();
 }
 
-connectDatabase().then(startServer).catch((error) => {
+connectDatabase().catch((error) => {
   console.error('Database unavailable; starting API in read-disabled mode:', error.message);
-  startServer();
+}).then(() => startServer()).catch((startupError) => {
+  console.error('Unable to start the API server:', startupError.message);
+  process.exitCode = 1;
 });
 
 export default app;

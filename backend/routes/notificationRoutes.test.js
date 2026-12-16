@@ -41,6 +41,8 @@ test('summarizes queued YouTube quota errors with channel, IST timestamp, and re
   assert.equal(summary.channels[0].status, 'warning');
   assert.equal(summary.channels[0].slotStatus, 'retrying');
   assert.equal(summary.channels[0].retryCount, 17);
+  assert.equal(summary.channels[0].errorMessage, 'Quota exceeded for quota metric Search Queries per day');
+  assert.equal(summary.recentErrors[0].errorMessage, 'Quota exceeded for quota metric Search Queries per day');
   assert.match(summary.channels[0].message, /Chanakya Niti Marg.*Retry 17.*daily Search API quota khatam/);
   assert.doesNotMatch(summary.channels[0].message, /Search Queries per day/);
 });

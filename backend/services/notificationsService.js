@@ -147,6 +147,7 @@ function makeHealthRow({
     lastUploadAt: lastUploadAt ? new Date(lastUploadAt).toISOString() : null,
     nextScheduledAt: nextAt,
     message,
+    errorMessage: rawError,
     timestamp: timestamp ? new Date(timestamp).toISOString() : null,
     retryCount,
     alertId
@@ -363,6 +364,7 @@ function expireOldAlert(channel, now) {
     publishStatus: 'no recent alert',
     slotStatus: channel.nextScheduledAt ? 'upcoming' : 'disabled',
     message: '',
+    errorMessage: '',
     timestamp: null,
     retryCount: 0,
     alertId: null
@@ -422,6 +424,7 @@ export function buildNotificationsSummary({
     platform: channel.platform,
     status: channel.status,
     message: channel.message,
+    errorMessage: channel.errorMessage,
     timestamp: channel.timestamp,
     retryCount: channel.retryCount
   })).slice(0, 50);

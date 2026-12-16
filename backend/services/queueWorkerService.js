@@ -14,6 +14,7 @@ import { pruneChannelLogs } from './logCleanupService.js';
 const LOCK_KEY = 'GLOBAL_RENDER_WORKER';
 export const RENDER_LOCK_TTL_MS = 15 * 60 * 1000;
 export const RENDER_LOCK_HEARTBEAT_MS = 60 * 1000;
+export const STALE_RENDER_LOCK_MAX_AGE_MS = 30 * 60 * 1000;
 export const SCHEDULE_RETRY_BASE_MS = 30 * 1000;
 export const SCHEDULE_RETRY_MAX_MS = 60 * 60 * 1000;
 const DEFAULT_PUBLISH_TIME_IST = '16:00';
@@ -273,6 +274,24 @@ export async function acquireRenderLock(channelId) {
     if (error.code === 11000) return false;
     throw error;
   }
+}
+
+export async function purgeStaleRenderLocks({ now = new Date() } = {}) {
+  const staleBefore = new Date(now.getTime() - STALE_RENDER_LOCK_MAX_AGE_MS);
+  const staleLocks = await AutomationLock.find({ updatedAt: { $lte: staleBefore } })
+    .select('ownerChannelId updatedAt')
+    .lean();
+  if (!staleLocks.length) return 0;
+
+  const result = await AutomationLock.deleteMany({
+    _id: { $in: staleLocks.map((lock) => lock._id) },
+    updatedAt: { $lte: staleBefore }
+  });
+  const deletedCount = result.deletedCount || 0;
+  if (deletedCount) {
+    console.warn(`Purged ${deletedCount} stale render lock(s) older than 30 minutes.`);
+  }
+  return deletedCount;
 }
 
 export async function renewRenderLock(channelId, controller) {

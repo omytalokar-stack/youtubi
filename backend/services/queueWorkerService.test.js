@@ -10,7 +10,8 @@ import {
   getPipelineStatus, isScheduledChannelStillEligible, RENDER_LOCK_HEARTBEAT_MS,
   RENDER_LOCK_TTL_MS, recordPublishedDate, publishNow, prepareScheduledRun,
   runScheduledTrigger, subscribeToPipelineStatus, updatePipelineStatus,
-  SCHEDULE_RETRY_BASE_MS, uploadShortWithCleanup, prepareAudioFirstRender
+  SCHEDULE_RETRY_BASE_MS, uploadShortWithCleanup, prepareAudioFirstRender,
+  purgeStaleRenderLocks, STALE_RENDER_LOCK_MAX_AGE_MS
 } from './queueWorkerService.js';
 
 test('removes the complete job directory as soon as upload resolves or fails', async (t) => {
@@ -692,6 +693,43 @@ test('recovers expired render locks and keeps a MongoDB TTL index as a cleanup b
   assert.ok(AutomationLock.schema.indexes().some(([keys, options]) =>
     keys.expiresAt === 1 && options.expireAfterSeconds === 0
   ));
+});
+
+test('purges and logs render locks whose heartbeat is older than 30 minutes', async (t) => {
+  const originalFind = AutomationLock.find;
+  const originalDeleteMany = AutomationLock.deleteMany;
+  const now = new Date('2026-11-18T12:00:00.000Z');
+  const staleLock = { _id: 'stale-lock', ownerChannelId: 'stale-channel' };
+  let findFilter;
+  let deleteFilter;
+  const warnings = [];
+  const originalWarn = console.warn;
+  AutomationLock.find = (filter) => {
+    findFilter = filter;
+    return {
+      select: (fields) => {
+        assert.equal(fields, 'ownerChannelId updatedAt');
+        return { lean: async () => [staleLock] };
+      }
+    };
+  };
+  AutomationLock.deleteMany = async (filter) => {
+    deleteFilter = filter;
+    return { deletedCount: 1 };
+  };
+  console.warn = (...args) => warnings.push(args);
+  t.after(() => {
+    AutomationLock.find = originalFind;
+    AutomationLock.deleteMany = originalDeleteMany;
+    console.warn = originalWarn;
+  });
+
+  assert.equal(await purgeStaleRenderLocks({ now }), 1);
+  const cutoff = new Date(now.getTime() - STALE_RENDER_LOCK_MAX_AGE_MS);
+  assert.equal(findFilter.updatedAt.$lte.getTime(), cutoff.getTime());
+  assert.deepEqual(deleteFilter._id.$in, ['stale-lock']);
+  assert.equal(deleteFilter.updatedAt.$lte.getTime(), cutoff.getTime());
+  assert.match(warnings[0][0], /Purged 1 stale render lock/);
 });
 
 test('returns the last scheduled failure and reason after process-local state is lost', async (t) => {
