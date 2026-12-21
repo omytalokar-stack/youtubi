@@ -280,7 +280,12 @@ router.get('/brain/:channelId', async (req, res, next) => {
   try {
     const brain = await BrainMemory.findOne({ channelId: req.params.channelId }).lean();
     if (!brain) return res.status(404).json({ error: 'Channel brain not found.' });
-    res.json({ brain });
+    res.json({
+      brain: {
+        ...brain,
+        selfCorrectionEnabled: brain.selfCorrectionEnabled !== false
+      }
+    });
   } catch (error) { next(error); }
 });
 router.patch('/brain/:channelId', async (req, res, next) => {

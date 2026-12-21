@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 import test from 'node:test';
+import BrainMemory from '../models/BrainMemory.js';
 import ChannelProfile from '../models/ChannelProfile.js';
 import YouTubeCredential from '../models/YouTubeCredential.js';
 import channelRoutes from './channelRoutes.js';
@@ -10,6 +11,28 @@ test('new channel profiles default to an enabled 16:00 IST schedule', () => {
   const profile = new ChannelProfile({
     channelId: `UC${'d'.repeat(22)}`,
     channelTitle: 'Default schedule test'
+  });
+
+  test('GET brain treats a legacy missing self-correction setting as enabled', async (t) => {
+    const originalFindOne = BrainMemory.findOne;
+    const channelId = `UC${'b'.repeat(22)}`;
+    BrainMemory.findOne = () => ({
+      lean: async () => ({ channelId, formatStates: {} })
+    });
+    t.after(() => { BrainMemory.findOne = originalFindOne; });
+
+    const app = express();
+    app.use('/api', channelRoutes);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/brain/${channelId}`);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.brain.selfCorrectionEnabled, true);
+    } finally {
+      server.close();
+    }
   });
   assert.equal(profile.autoPublishEnabled, true);
   assert.equal(profile.publishTimeIst, '16:00');

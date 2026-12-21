@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildRecentTopicPrompt,
   buildExperimentConstraints,
+  isSelfCorrectionEnabled,
   buildNarrationSegments,
   buildSubtitleBeatTimestamps,
   buildWordBeatTimestamps,
@@ -69,6 +70,12 @@ test('limits an active test to one variable and preserves locked channel metadat
   assert.equal(locked.title, 'Search title | VISVAKARTA');
   assert.equal(locked.description, 'Useful detail\n\nOfficial channel');
   assert.deepEqual(locked.tags, ['search', 'brand']);
+});
+
+test('treats legacy missing self-correction settings as enabled', () => {
+  assert.equal(isSelfCorrectionEnabled({}), true);
+  assert.equal(isSelfCorrectionEnabled({ selfCorrectionEnabled: true }), true);
+  assert.equal(isSelfCorrectionEnabled({ selfCorrectionEnabled: false }), false);
 });
 
 test('propagates Gemini script provider errors instead of substituting an offline draft', async () => {

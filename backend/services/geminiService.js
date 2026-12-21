@@ -133,6 +133,10 @@ export function buildExperimentConstraints(experiment, profile = {}, blueprint =
   return `Active Level ${experiment.levelTarget} experiment. Change ONLY ${experiment.variableChanged}; hypothesis: ${experiment.hypothesis}. Keep all other creative variables, channel voice, visual identity, sign-off, and the established daily IST upload time (${profile.publishTimeIst || 'configured channel schedule'}) unchanged. Preserve locked title suffix ${JSON.stringify(blueprint.titleSuffix || '')}, fixed description footer ${JSON.stringify(blueprint.fixedDescriptionFooter || '')}, and core tags ${JSON.stringify(blueprint.coreTags || [])}.`;
 }
 
+export function isSelfCorrectionEnabled(memory) {
+  return memory?.selfCorrectionEnabled !== false;
+}
+
 export function enforceChannelMetadataLocks(result, blueprint = {}) {
   const suffix = String(blueprint.titleSuffix || '').trim();
   const title = String(result.title || '').trim();
@@ -610,7 +614,7 @@ export async function generateShort(channelId, { onWriting } = {}) {
     VideoLog.find({ channelId }).sort({ publishedAt: -1 }).limit(30).select('topic title hook script').lean()
   ]);
   if (!profile) throw new Error(`Channel profile not found for ${channelId}.`);
-  const learningEnabled = Boolean(memory?.selfCorrectionEnabled);
+  const learningEnabled = isSelfCorrectionEnabled(memory);
   const tactics = learningEnabled ? (memory.winningTactics || []).join('\n') : '';
   const winningBlueprint = learningEnabled ? memory?.winningBlueprint : '';
   const scorecard = learningEnabled ? memory?.performanceScorecard || [] : [];
