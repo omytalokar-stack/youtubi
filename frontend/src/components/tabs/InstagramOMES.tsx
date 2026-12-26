@@ -405,15 +405,23 @@ export function InstagramOMES() {
 
     <section className="panel instagram-account-switcher" aria-label="Instagram account controls">
       <div className="instagram-switcher-select">
-        <label className="field"><span>Active Instagram account</span>
-          <select value={accountId} onChange={(event) => switchAccount(event.target.value)}>
-            {accounts.map((item) => <option key={item._id} value={item.instagramAccountId}>@{item.username}</option>)}
-          </select>
-        </label>
-        {account && <div className="instagram-linked-channel">
-          <span className={`instagram-status-dot status-${account.lastPostStatus}`} />
-          <span>{account.linkedChannel?.channelTitle || 'No YouTube channel linked'}</span>
-        </div>}
+        <span className="instagram-switcher-label">Connected Instagram accounts</span>
+        <div className="instagram-account-options" role="group" aria-label="Switch Instagram account">
+          {accounts.map((item) => <button
+            type="button"
+            key={item._id}
+            className={`instagram-account-option ${item.instagramAccountId === accountId ? 'is-active' : ''}`}
+            aria-pressed={item.instagramAccountId === accountId}
+            onClick={() => switchAccount(item.instagramAccountId)}
+          >
+            <span className={`instagram-status-dot status-${item.lastPostStatus}`} />
+            <span className="instagram-account-option-copy">
+              <strong>@{item.username}</strong>
+              <small>{item.linkedChannel?.channelTitle || 'No YouTube channel linked'}</small>
+            </span>
+          </button>)}
+          {!accounts.length && <span className="small-muted">Connect an Instagram account to get started.</span>}
+        </div>
       </div>
       {account && <div className="instagram-account-schedule">
         <label className="instagram-schedule-toggle"><span><strong>Auto-post</strong><small>Account-specific daily schedule (IST)</small></span>

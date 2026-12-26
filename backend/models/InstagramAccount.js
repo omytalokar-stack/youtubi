@@ -40,7 +40,8 @@ const InstagramAccountSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: false },
   lastScheduledDateIst: { type: String, default: '' },
   lastScheduledTimeIst: { type: String, default: '' },
-  schedulerLeaseExpiresAt: { type: Date, default: null }
+  schedulerLeaseExpiresAt: { type: Date, default: null },
+  schedulerLeaseToken: { type: String, default: '' }
 }, { timestamps: true });
 
 InstagramAccountSchema.index(

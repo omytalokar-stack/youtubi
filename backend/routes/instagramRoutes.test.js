@@ -166,6 +166,7 @@ test('lists redacted account status and supports switching, scheduling, and acco
     findOne: InstagramAccount.findOne,
     findOneAndUpdate: InstagramAccount.findOneAndUpdate,
     updateMany: InstagramAccount.updateMany,
+    updateOne: InstagramAccount.updateOne,
     reelFindOne: InstagramReel.findOne
   };
   process.env.CRON_SECRET = 'test-instagram-omes-secret';
@@ -197,6 +198,7 @@ test('lists redacted account status and supports switching, scheduling, and acco
   InstagramAccount.updateMany = async (filter, update) => {
     switched = filter.isActive === true && update.$set.isActive === false;
   };
+  InstagramAccount.updateOne = async () => {};
   InstagramAccount.findOneAndUpdate = (_filter, update) => {
     scheduleUpdate = update;
     account = {
@@ -221,6 +223,7 @@ test('lists redacted account status and supports switching, scheduling, and acco
     InstagramAccount.findOne = originals.findOne;
     InstagramAccount.findOneAndUpdate = originals.findOneAndUpdate;
     InstagramAccount.updateMany = originals.updateMany;
+    InstagramAccount.updateOne = originals.updateOne;
     InstagramReel.findOne = originals.reelFindOne;
   });
 

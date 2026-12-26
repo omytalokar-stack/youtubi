@@ -7,7 +7,7 @@ import ChannelProfile from '../models/ChannelProfile.js';
 import { isAllowedFrontendOrigin } from '../config/cors.js';
 import {
   createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoSource,
-  deleteInstagramReel, getInstagramInsights, optimizeAndPublishInstagramReel,
+  deleteInstagramReel, getInstagramInsights, publishInstagramReel,
   publishNextInstagramReel, sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState
 } from '../services/instagramService.js';
 
@@ -285,10 +285,9 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
       if (linkedChannelId && !await ChannelProfile.exists({ channelId: linkedChannelId })) {
         return res.status(404).json({ error: 'YouTube channel profile not found.' });
       }
-      if (linkedChannelId && await InstagramAccount.exists({
-        linkedChannelId,
-        instagramAccountId: { $ne: req.params.accountId }
-      })) {
+      const target = await InstagramAccount.findOne(getAccountFilter(req.params.accountId)).select('_id').lean();
+      if (!target) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+      if (linkedChannelId && await InstagramAccount.exists({ linkedChannelId, _id: { $ne: target._id } })) {
         return res.status(409).json({ error: 'This YouTube channel is already linked to another Instagram account.' });
       }
       if (linkedChannelId) update.linkedChannelId = linkedChannelId;
@@ -423,7 +422,7 @@ router.get('/staged/:reelId', async (req, res, next) => {
 
 router.post('/optimize-publish/:id', requireInstagramAccess, async (req, res, next) => {
   try {
-    const result = await optimizeAndPublishInstagramReel(req.params.id);
+    const result = await publishInstagramReel(req.params.id);
     res.json({ result: { ...result, reel: sanitizeReel(result.reel) } });
   } catch (error) { next(error); }
 });

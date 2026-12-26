@@ -14,7 +14,8 @@ import { encryptToken } from './cryptoService.js';
 import {
   connectInstagramAccount, createInstagramAuthorizationUrl, deleteInstagramReel, getInstagramInsights, istSchedule,
   getStagedVideoSource, optimizeAndPublishInstagramReel, processInstagramStagedReels,
-  runInstagramScheduledTrigger, sanitizeInstagramAccount, stageInstagramReel, STAGING_DIRECTORY
+  publishInstagramReel, publishNextInstagramReel, runInstagramScheduledTrigger,
+  sanitizeInstagramAccount, stageInstagramReel, STAGING_DIRECTORY
 } from './instagramService.js';
 
 const execFileAsync = promisify(execFile);
@@ -320,10 +321,10 @@ test('selects the oldest staged Reel for an enabled Instagram IST schedule slot'
   const now = new Date('2026-12-05T05:30:00.000Z');
   const schedule = istSchedule(now);
   let publishId = '';
-  let completion;
+  const accountUpdates = [];
   InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', enabled: true, scheduleTimesIst: [schedule.time] }]);
   InstagramAccount.findOneAndUpdate = async () => ({ _id: 'account-id' });
-  InstagramAccount.updateOne = async (_filter, update) => { completion = update; };
+  InstagramAccount.updateOne = async (filter, update) => accountUpdates.push({ filter, update });
   InstagramReel.findOne = () => ({
     sort() { return this; },
     select() { return this; },
@@ -342,11 +343,13 @@ test('selects the oldest staged Reel for an enabled Instagram IST schedule slot'
   });
 
   assert.equal(publishId, 'oldest-reel');
+  const completion = accountUpdates.find(({ update }) => update.$set?.lastScheduledDateIst)?.update;
   assert.deepEqual(completion.$set, {
     lastScheduledDateIst: schedule.date,
     lastScheduledTimeIst: schedule.time
   });
-  assert.deepEqual(completion.$unset, { schedulerLeaseExpiresAt: 1 });
+  const release = accountUpdates.find(({ update }) => update.$unset)?.update;
+  assert.deepEqual(release.$unset, { schedulerLeaseExpiresAt: 1, schedulerLeaseToken: 1 });
 });
 
 test('skips missing legacy uploads and schedules the next publishable Reel', async (t) => {
@@ -460,7 +463,11 @@ test('isolates per-account IST catch-up, stale leases, and scheduled failures', 
     claims.push({ filter, update });
     return { _id: filter._id };
   };
-  InstagramAccount.updateOne = async (filter, update) => updates.set(filter._id, update);
+  InstagramAccount.updateOne = async (filter, update) => {
+    if (update.$set?.lastPostStatus || update.$set?.lastScheduledDateIst) {
+      updates.set(filter._id, update);
+    }
+  };
   InstagramReel.findOne = (filter) => ({
     sort() { return this; },
     select() { return this; },
@@ -498,6 +505,51 @@ test('isolates per-account IST catch-up, stale leases, and scheduled failures', 
   assert.equal(updates.get('success-account').$set.lastAutoPostDate, schedule.date);
   assert.equal(result.results.length, 1);
   assert.equal(result.results[0].accountId, 'ig-success');
+});
+
+test('manual publishes acquire and release the account lease before selecting a Reel', async (t) => {
+  const originals = {
+    accountClaim: InstagramAccount.findOneAndUpdate,
+    accountUpdate: InstagramAccount.updateOne,
+    reelFind: InstagramReel.findOne,
+    reelFindById: InstagramReel.findById
+  };
+  const updates = [];
+  let claimFilter;
+  let claimUpdate;
+  let queryReels = false;
+  InstagramAccount.findOneAndUpdate = async (filter, update) => {
+    claimFilter = filter;
+    claimUpdate = update;
+    return { _id: filter._id };
+  };
+  InstagramAccount.updateOne = async (filter, update) => updates.push({ filter, update });
+  InstagramReel.findOne = () => {
+    queryReels = true;
+    return fakeQuery(null);
+  };
+  InstagramReel.findById = () => fakeQuery({ accountId: 'target-account' });
+  t.after(() => {
+    InstagramAccount.findOneAndUpdate = originals.accountClaim;
+    InstagramAccount.updateOne = originals.accountUpdate;
+    InstagramReel.findOne = originals.reelFind;
+    InstagramReel.findById = originals.reelFindById;
+  });
+
+  await assert.rejects(publishNextInstagramReel('target-account'), (error) => error.status === 409);
+  assert.equal(claimFilter._id, 'target-account');
+  assert.ok(claimFilter.$or.some((clause) =>
+    clause.schedulerLeaseExpiresAt?.$lte instanceof Date));
+  assert.equal(claimUpdate.$set.schedulerLeaseToken.length > 0, true);
+  assert.equal(queryReels, true);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].filter.schedulerLeaseToken, claimUpdate.$set.schedulerLeaseToken);
+  assert.deepEqual(updates[0].update.$unset, { schedulerLeaseExpiresAt: 1, schedulerLeaseToken: 1 });
+
+  InstagramAccount.findOneAndUpdate = async () => null;
+  await assert.rejects(publishInstagramReel('reel-id'), (error) => error.status === 409);
+  assert.equal(claimFilter._id, 'target-account');
+  assert.equal(updates.length, 1);
 });
 
 test('uses only each staged Reel account caption context and encrypted Instagram token', async (t) => {
@@ -595,6 +647,7 @@ test('does not expose Instagram tokens in account API representations', () => {
   assert.equal('accessToken' in safe, false);
   assert.equal('pageId' in safe, false);
   assert.equal('schedulerLeaseExpiresAt' in safe, false);
+  assert.equal('schedulerLeaseToken' in safe, false);
 });
 
 test('optimizes and publishes through a FINISHED Graph container, then removes the staged file', async (t) => {

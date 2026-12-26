@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import mongoose from 'mongoose';
@@ -169,7 +170,7 @@ export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) 
 }
 
 export function sanitizeInstagramAccount(account) {
-  const { accessToken, pageId, schedulerLeaseExpiresAt, ...safeAccount } = account;
+  const { accessToken, pageId, schedulerLeaseExpiresAt, schedulerLeaseToken, ...safeAccount } = account;
   return {
     ...safeAccount,
     igAccountId: account.igAccountId || account.instagramAccountId,
@@ -779,6 +780,46 @@ export function istSchedule(date = new Date()) {
   return { date: `${value('year')}-${value('month')}-${value('day')}`, time: `${value('hour')}:${value('minute')}` };
 }
 
+async function acquireInstagramAccountLease(accountId, now = new Date(), extraFilter = {}) {
+  const leaseToken = randomUUID();
+  const account = await InstagramAccount.findOneAndUpdate(
+    {
+      _id: accountId,
+      ...extraFilter,
+      $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
+    },
+    {
+      $set: {
+        schedulerLeaseExpiresAt: new Date(now.getTime() + SCHEDULER_LEASE_MS),
+        schedulerLeaseToken: leaseToken
+      }
+    },
+    { new: true }
+  );
+  return account ? leaseToken : '';
+}
+
+async function releaseInstagramAccountLease(accountId, leaseToken) {
+  await InstagramAccount.updateOne(
+    { _id: accountId, schedulerLeaseToken: leaseToken },
+    { $unset: { schedulerLeaseExpiresAt: 1, schedulerLeaseToken: 1 } }
+  );
+}
+
+async function withInstagramAccountLease(accountId, operation) {
+  const leaseToken = await acquireInstagramAccountLease(accountId);
+  if (!leaseToken) {
+    const error = new Error('Another Instagram publish is already running for this account.');
+    error.status = 409;
+    throw error;
+  }
+  try {
+    return await operation();
+  } finally {
+    await releaseInstagramAccountLease(accountId, leaseToken);
+  }
+}
+
 async function findNextPublishableStagedReel(accountId) {
   while (true) {
     const reel = await InstagramReel.findOne({ accountId, status: 'staged' })
@@ -808,13 +849,22 @@ async function findNextPublishableStagedReel(accountId) {
 }
 
 export async function publishNextInstagramReel(accountId, options) {
-  const reel = await findNextPublishableStagedReel(accountId);
-  if (!reel) {
-    const error = new Error('No staged Reel is available for this Instagram account.');
-    error.status = 409;
-    throw error;
-  }
-  return optimizeAndPublishInstagramReel(String(reel._id), options);
+  return withInstagramAccountLease(accountId, async () => {
+    const reel = await findNextPublishableStagedReel(accountId);
+    if (!reel) {
+      const error = new Error('No staged Reel is available for this Instagram account.');
+      error.status = 409;
+      throw error;
+    }
+    return optimizeAndPublishInstagramReel(String(reel._id), options);
+  });
+}
+
+export async function publishInstagramReel(reelId, options) {
+  const reel = await InstagramReel.findById(reelId).select('accountId').lean();
+  if (!reel) throw new Error('Staged Reel was not found or is already being processed.');
+  return withInstagramAccountLease(reel.accountId, () =>
+    optimizeAndPublishInstagramReel(reelId, options));
 }
 
 export async function runInstagramScheduledTrigger({ now = new Date(), publish = optimizeAndPublishInstagramReel } = {}) {
@@ -846,30 +896,29 @@ export async function runInstagramScheduledTrigger({ now = new Date(), publish =
       : [...(account.scheduleTimesIst || [])].sort()
         .find((time) => time <= schedule.time && (!lastScheduledTime || time > lastScheduledTime));
     if (!scheduledTime) continue;
-    const claimed = await InstagramAccount.findOneAndUpdate(
-      {
-        _id: account._id,
-        ...(isPerAccountSchedule
-          ? { autoPostEnabled: true, lastAutoPostDate: { $ne: schedule.date } }
-          : { $nor: [{ lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }] }),
-        $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
-      },
-      { $set: { schedulerLeaseExpiresAt: new Date(now.getTime() + SCHEDULER_LEASE_MS) } },
-      { new: true }
-    );
-    if (!claimed) continue;
+    let leaseToken;
+    try {
+      leaseToken = await acquireInstagramAccountLease(account._id, now, isPerAccountSchedule
+        ? { autoPostEnabled: true, lastAutoPostDate: { $ne: schedule.date } }
+        : { $nor: [{ lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }] });
+    } catch (error) {
+      console.error(
+        `Unable to lock scheduled Instagram account ${account.instagramAccountId || account._id}:`,
+        error.message
+      );
+      continue;
+    }
+    if (!leaseToken) continue;
     try {
       const reel = await findNextPublishableStagedReel(account._id);
       if (!reel) {
         if (isPerAccountSchedule) {
           await InstagramAccount.updateOne({ _id: account._id }, {
-            $set: { lastPostStatus: 'queued', lastPostError: '' },
-            $unset: { schedulerLeaseExpiresAt: 1 }
+            $set: { lastPostStatus: 'queued', lastPostError: '' }
           });
         } else {
           await InstagramAccount.updateOne({ _id: account._id }, {
-            $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
-            $unset: { schedulerLeaseExpiresAt: 1 }
+            $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }
           });
         }
         continue;
@@ -879,8 +928,7 @@ export async function runInstagramScheduledTrigger({ now = new Date(), publish =
       await InstagramAccount.updateOne({ _id: account._id }, {
         $set: isPerAccountSchedule
           ? { lastAutoPostDate: schedule.date, lastPostStatus: 'published', lastPostError: '' }
-          : { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
-        $unset: { schedulerLeaseExpiresAt: 1 }
+          : { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }
       });
     } catch (error) {
       console.error(
@@ -888,23 +936,31 @@ export async function runInstagramScheduledTrigger({ now = new Date(), publish =
         error.message
       );
       try {
-        await InstagramAccount.updateOne(
-          { _id: account._id },
-          isPerAccountSchedule
-            ? {
+        if (isPerAccountSchedule) {
+          await InstagramAccount.updateOne(
+            { _id: account._id },
+            {
               $set: {
                 lastAutoPostDate: schedule.date,
                 lastPostStatus: 'failed',
                 lastPostError: error.message
-              },
-              $unset: { schedulerLeaseExpiresAt: 1 }
+              }
             }
-            : { $unset: { schedulerLeaseExpiresAt: 1 } }
-        );
+          );
+        }
       } catch (statusError) {
         console.error(
           `Unable to record scheduled Instagram failure for account ${account.instagramAccountId || account._id}:`,
           statusError.message
+        );
+      }
+    } finally {
+      try {
+        await releaseInstagramAccountLease(account._id, leaseToken);
+      } catch (error) {
+        console.error(
+          `Unable to release scheduled Instagram lock for account ${account.instagramAccountId || account._id}:`,
+          error.message
         );
       }
     }
