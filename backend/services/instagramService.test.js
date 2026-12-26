@@ -14,7 +14,7 @@ import { encryptToken } from './cryptoService.js';
 import {
   connectInstagramAccount, createInstagramAuthorizationUrl, deleteInstagramReel, getInstagramInsights, istSchedule,
   getStagedVideoSource, optimizeAndPublishInstagramReel, processInstagramStagedReels,
-  runInstagramScheduledTrigger, stageInstagramReel, STAGING_DIRECTORY
+  runInstagramScheduledTrigger, sanitizeInstagramAccount, stageInstagramReel, STAGING_DIRECTORY
 } from './instagramService.js';
 
 const execFileAsync = promisify(execFile);
@@ -321,7 +321,7 @@ test('selects the oldest staged Reel for an enabled Instagram IST schedule slot'
   const schedule = istSchedule(now);
   let publishId = '';
   let completion;
-  InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', scheduleTimesIst: [schedule.time] }]);
+  InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', enabled: true, scheduleTimesIst: [schedule.time] }]);
   InstagramAccount.findOneAndUpdate = async () => ({ _id: 'account-id' });
   InstagramAccount.updateOne = async (_filter, update) => { completion = update; };
   InstagramReel.findOne = () => ({
@@ -378,7 +378,7 @@ test('skips missing legacy uploads and schedules the next publishable Reel', asy
   ];
   let publishedId = '';
   let failedReelUpdate;
-  InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', scheduleTimesIst: [schedule.time] }]);
+  InstagramAccount.find = () => fakeQuery([{ _id: 'account-id', enabled: true, scheduleTimesIst: [schedule.time] }]);
   InstagramAccount.findOneAndUpdate = async () => ({ _id: 'account-id' });
   InstagramAccount.updateOne = async () => {};
   InstagramReel.findOne = () => ({
@@ -408,6 +408,193 @@ test('skips missing legacy uploads and schedules the next publishable Reel', asy
   assert.equal(failedReelUpdate.update.$set.status, 'failed');
   assert.match(failedReelUpdate.update.$set.error, /Restage the video before publishing/);
   assert.equal(publishedId, 'next-valid-reel');
+});
+
+test('isolates per-account IST catch-up, stale leases, and scheduled failures', async (t) => {
+  const originals = {
+    accountFind: InstagramAccount.find,
+    accountClaim: InstagramAccount.findOneAndUpdate,
+    accountUpdate: InstagramAccount.updateOne,
+    reelFind: InstagramReel.findOne
+  };
+  const now = new Date('2026-12-05T05:30:00.000Z');
+  const schedule = istSchedule(now);
+  const staleLease = new Date(now.getTime() - 31 * 60 * 1000);
+  const accounts = [
+    {
+      _id: 'failed-account',
+      instagramAccountId: 'ig-failed',
+      autoPostEnabled: true,
+      publishTimeIst: '10:00',
+      lastAutoPostDate: '',
+      schedulerLeaseExpiresAt: staleLease
+    },
+    {
+      _id: 'success-account',
+      instagramAccountId: 'ig-success',
+      autoPostEnabled: true,
+      publishTimeIst: '10:30',
+      lastAutoPostDate: '2026-12-04',
+      schedulerLeaseExpiresAt: staleLease
+    },
+    {
+      _id: 'future-account',
+      instagramAccountId: 'ig-future',
+      autoPostEnabled: true,
+      publishTimeIst: '11:01',
+      lastAutoPostDate: ''
+    },
+    {
+      _id: 'already-posted',
+      instagramAccountId: 'ig-done',
+      autoPostEnabled: true,
+      publishTimeIst: '09:00',
+      lastAutoPostDate: schedule.date
+    }
+  ];
+  const claims = [];
+  const updates = new Map();
+  const published = [];
+  InstagramAccount.find = () => fakeQuery(accounts);
+  InstagramAccount.findOneAndUpdate = async (filter, update) => {
+    claims.push({ filter, update });
+    return { _id: filter._id };
+  };
+  InstagramAccount.updateOne = async (filter, update) => updates.set(filter._id, update);
+  InstagramReel.findOne = (filter) => ({
+    sort() { return this; },
+    select() { return this; },
+    lean: async () => ({
+      _id: `reel-${filter.accountId}`,
+      videoMetadata: { sourceType: 'remote-url' }
+    })
+  });
+  t.after(() => {
+    InstagramAccount.find = originals.accountFind;
+    InstagramAccount.findOneAndUpdate = originals.accountClaim;
+    InstagramAccount.updateOne = originals.accountUpdate;
+    InstagramReel.findOne = originals.reelFind;
+  });
+
+  const result = await runInstagramScheduledTrigger({
+    now,
+    publish: async (reelId) => {
+      published.push(reelId);
+      if (reelId === 'reel-failed-account') throw new Error('Account token rejected.');
+      return { published: true };
+    }
+  });
+
+  assert.deepEqual(claims.map(({ filter }) => filter._id), ['failed-account', 'success-account']);
+  assert.ok(claims.every(({ filter }) =>
+    filter.$or.some((clause) => clause.schedulerLeaseExpiresAt?.$lte?.getTime() === now.getTime())));
+  assert.ok(claims.every(({ update }) =>
+    update.$set.schedulerLeaseExpiresAt.getTime() === now.getTime() + 30 * 60 * 1000));
+  assert.deepEqual(published, ['reel-failed-account', 'reel-success-account']);
+  assert.equal(updates.get('failed-account').$set.lastPostStatus, 'failed');
+  assert.equal(updates.get('failed-account').$set.lastPostError, 'Account token rejected.');
+  assert.equal(updates.get('failed-account').$set.lastAutoPostDate, schedule.date);
+  assert.equal(updates.get('success-account').$set.lastPostStatus, 'published');
+  assert.equal(updates.get('success-account').$set.lastAutoPostDate, schedule.date);
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0].accountId, 'ig-success');
+});
+
+test('uses only each staged Reel account caption context and encrypted Instagram token', async (t) => {
+  const originals = {
+    reelClaim: InstagramReel.findOneAndUpdate,
+    accountFind: InstagramAccount.findById,
+    encryptionKey: process.env.TOKEN_ENCRYPTION_KEY
+  };
+  process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('hex');
+  const fixtureAccounts = [
+    { _id: 'db-account-a', instagramAccountId: 'ig-account-a', niche: 'devotional A', token: 'token-a' },
+    { _id: 'db-account-b', instagramAccountId: 'ig-account-b', niche: 'studio B', token: 'token-b' }
+  ].map((account) => {
+    const encrypted = encryptToken(account.token);
+    return {
+      ...account,
+      accessToken: {
+        ciphertext: encrypted.refreshToken,
+        iv: encrypted.iv,
+        authTag: encrypted.authTag
+      }
+    };
+  });
+  const fixtureReels = fixtureAccounts.map((account, index) => ({
+    _id: `reel-${index}`,
+    accountId: account._id,
+    videoPath: '',
+    videoStorageId: null,
+    videoUrl: `https://api.example.test/reel-${index}.mp4`,
+    filename: `reel-${index}.mp4`,
+    status: 'optimizing',
+    async save() {}
+  }));
+  InstagramReel.findOneAndUpdate = async ({ _id }) => fixtureReels.find((reel) => reel._id === _id);
+  InstagramAccount.findById = async (id) => fixtureAccounts.find((account) => account._id === id);
+  t.after(() => {
+    InstagramReel.findOneAndUpdate = originals.reelClaim;
+    InstagramAccount.findById = originals.accountFind;
+    if (originals.encryptionKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+    else process.env.TOKEN_ENCRYPTION_KEY = originals.encryptionKey;
+  });
+
+  const graphRequests = [];
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    const token = init.method === 'GET'
+      ? parsed.searchParams.get('access_token')
+      : new URLSearchParams(init.body).get('access_token');
+    graphRequests.push({ parsed, token });
+    const account = fixtureAccounts.find((item) => item.token === token);
+    const result = parsed.pathname.endsWith('/media_publish')
+      ? { id: `published-${account.instagramAccountId}` }
+      : parsed.pathname.endsWith('/media')
+        ? { id: `container-${account.instagramAccountId}` }
+        : parsed.pathname.endsWith(`/container-${account?.instagramAccountId}`)
+          ? { status_code: 'FINISHED' }
+          : { permalink: `https://instagram.test/${account?.instagramAccountId}` };
+    return { ok: true, status: 200, json: async () => result };
+  };
+
+  for (let index = 0; index < fixtureReels.length; index += 1) {
+    const expectedAccount = fixtureAccounts[index];
+    const result = await optimizeAndPublishInstagramReel(fixtureReels[index]._id, {
+      generatePackage: async ({ account }) => {
+        assert.equal(account.niche, expectedAccount.niche);
+        return { caption: account.niche };
+      },
+      fetchImpl,
+      sleep: async () => {},
+      maxPollAttempts: 1
+    });
+    assert.equal(result.reel.algorithmPackage.caption, expectedAccount.niche);
+  }
+
+  assert.equal(graphRequests.length, 8);
+  for (const account of fixtureAccounts) {
+    const requests = graphRequests.filter(({ token }) => token === account.token);
+    assert.equal(requests.length, 4);
+    assert.ok(requests.every(({ parsed }) =>
+      parsed.pathname.includes(account.instagramAccountId) ||
+      parsed.pathname.includes(`container-${account.instagramAccountId}`)));
+  }
+});
+
+test('does not expose Instagram tokens in account API representations', () => {
+  const safe = sanitizeInstagramAccount({
+    instagramAccountId: 'ig-account-id',
+    username: 'creator',
+    accessToken: { ciphertext: 'secret-ciphertext', iv: 'secret-iv', authTag: 'secret-tag' },
+    pageId: 'facebook-page',
+    schedulerLeaseExpiresAt: new Date()
+  });
+  assert.equal(safe.igAccountId, 'ig-account-id');
+  assert.equal(safe.username, 'creator');
+  assert.equal('accessToken' in safe, false);
+  assert.equal('pageId' in safe, false);
+  assert.equal('schedulerLeaseExpiresAt' in safe, false);
 });
 
 test('optimizes and publishes through a FINISHED Graph container, then removes the staged file', async (t) => {

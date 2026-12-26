@@ -495,6 +495,22 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .instagram-page { gap: 16px; }
 .instagram-panel { min-width: 0; padding: 18px; }
 .instagram-header-actions { display: flex; align-items: center; gap: 8px; }
+.instagram-account-switcher { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 16px; }
+.instagram-switcher-select { display: flex; min-width: 210px; flex: 1; align-items: end; gap: 12px; }
+.instagram-switcher-select .field { min-width: 160px; flex: 1; }
+.instagram-linked-channel { display: flex; align-items: center; gap: 7px; padding-bottom: 9px; color: var(--muted); font-size: 9px; }
+.instagram-status-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--subtle); }
+.instagram-status-dot.status-published { background: #45c486; box-shadow: 0 0 8px #45c48655; }
+.instagram-status-dot.status-failed { background: var(--red); }
+.instagram-status-dot.status-queued { background: #e8ad4d; }
+.instagram-account-schedule { display: flex; align-items: end; gap: 12px; }
+.instagram-account-schedule .instagram-schedule-toggle { min-width: 155px; }
+.instagram-time-picker { width: 118px; }
+.instagram-last-post { display: flex; min-width: 88px; flex-direction: column; gap: 4px; padding-bottom: 4px; }
+.instagram-last-post small { color: var(--subtle); font-size: 8px; }
+.instagram-last-post strong { color: var(--text); font-size: 10px; font-weight: 600; }
+.instagram-last-post .instagram-error { max-width: 150px; overflow: hidden; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.instagram-publish-now { white-space: nowrap; }
 .instagram-unlock-panel { width: min(100%, 520px); align-self: center; }
 .instagram-unlock-panel h2 { margin: 8px 0; font: 600 16px Manrope, sans-serif; }
 .instagram-unlock-panel > p { margin: 0; }
@@ -676,6 +692,13 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
   .settings-layout { gap: 10px; }
   .settings-panel { min-width: 0; padding: 15px 13px; }
   .instagram-panel { padding: 15px 13px; }
+  .instagram-account-switcher, .instagram-switcher-select, .instagram-account-schedule { align-items: stretch; flex-direction: column; }
+  .instagram-account-switcher { gap: 13px; }
+  .instagram-switcher-select .field, .instagram-time-picker { width: 100%; min-width: 0; }
+  .instagram-linked-channel { padding-bottom: 0; }
+  .instagram-account-schedule { gap: 9px; }
+  .instagram-account-schedule .instagram-schedule-toggle { min-width: 0; }
+  .instagram-publish-now { width: 100%; }
   .instagram-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
   .instagram-insight-card { padding: 10px; }
   .instagram-insight-card strong { font-size: 14px; }

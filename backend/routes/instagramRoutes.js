@@ -1,12 +1,14 @@
 import express, { Router } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import mongoose from 'mongoose';
 import InstagramAccount from '../models/InstagramAccount.js';
 import InstagramReel from '../models/InstagramReel.js';
+import ChannelProfile from '../models/ChannelProfile.js';
 import { isAllowedFrontendOrigin } from '../config/cors.js';
 import {
   createInstagramAuthorizationUrl, connectInstagramAccount, getStagedVideoSource,
   deleteInstagramReel, getInstagramInsights, optimizeAndPublishInstagramReel,
-  sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState
+  publishNextInstagramReel, sanitizeInstagramAccount, stageInstagramReel, verifyInstagramOAuthState
 } from '../services/instagramService.js';
 
 const router = Router();
@@ -14,6 +16,12 @@ const publishTimePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const languages = ['Hindi', 'Hinglish', 'Marathi', 'English'];
 const SESSION_COOKIE = 'instagram_omes_session';
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+function getAccountFilter(id) {
+  return /^[\da-f]{24}$/i.test(id) && mongoose.Types.ObjectId.isValid(id)
+    ? { _id: id }
+    : { instagramAccountId: id };
+}
 
 function sanitizeReel(reel) {
   const record = typeof reel.toObject === 'function' ? reel.toObject() : reel;
@@ -125,7 +133,108 @@ router.get('/oauth/callback', async (req, res) => {
 router.get('/accounts', requireInstagramAccess, async (req, res, next) => {
   try {
     const accounts = await InstagramAccount.find({}).sort({ createdAt: 1 }).lean();
-    res.set('Cache-Control', 'no-store').json({ accounts: accounts.map(sanitizeInstagramAccount) });
+    const linkedChannelIds = [...new Set(accounts.map((account) => account.linkedChannelId).filter(Boolean))];
+    const channels = linkedChannelIds.length
+      ? await ChannelProfile.find({ channelId: { $in: linkedChannelIds } }).select('channelId channelTitle').lean()
+      : [];
+    const channelById = new Map(channels.map((channel) => [channel.channelId, channel]));
+    res.set('Cache-Control', 'no-store').json({
+      accounts: accounts.map((account) => ({
+        ...sanitizeInstagramAccount(account),
+        linkedChannel: account.linkedChannelId
+          ? channelById.get(account.linkedChannelId) || {
+            channelId: account.linkedChannelId,
+            channelTitle: ''
+          }
+          : null
+      }))
+    });
+  } catch (error) { next(error); }
+});
+
+router.post('/accounts/switch', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const accountId = req.body?.accountId || req.body?.igAccountId;
+    if (typeof accountId !== 'string' || !accountId.trim()) {
+      return res.status(400).json({ error: 'accountId is required to switch the active Instagram account.' });
+    }
+    const account = await InstagramAccount.findOne(getAccountFilter(accountId.trim())).lean();
+    if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+    await InstagramAccount.updateMany({ isActive: true }, { $set: { isActive: false } });
+    const activeAccount = await InstagramAccount.findOneAndUpdate(
+      { _id: account._id },
+      { $set: { isActive: true } },
+      { new: true, runValidators: true }
+    ).lean();
+    res.set('Cache-Control', 'no-store').json({ account: sanitizeInstagramAccount(activeAccount) });
+  } catch (error) { next(error); }
+});
+
+router.patch('/accounts/:accountId/schedule', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const input = req.body;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return res.status(400).json({ error: 'Instagram schedule settings are required.' });
+    }
+    const keys = Object.keys(input);
+    if (!keys.length || keys.some((key) => !['autoPostEnabled', 'publishTimeIst'].includes(key))) {
+      return res.status(400).json({ error: 'Only autoPostEnabled and publishTimeIst can be updated.' });
+    }
+    if (input.autoPostEnabled !== undefined && typeof input.autoPostEnabled !== 'boolean') {
+      return res.status(400).json({ error: 'autoPostEnabled must be a boolean.' });
+    }
+    if (input.publishTimeIst !== undefined &&
+        (typeof input.publishTimeIst !== 'string' || !publishTimePattern.test(input.publishTimeIst))) {
+      return res.status(400).json({ error: 'publishTimeIst must use HH:MM 24-hour format.' });
+    }
+    const filter = getAccountFilter(req.params.accountId);
+    const current = await InstagramAccount.findOne(filter)
+      .select('autoPostEnabled publishTimeIst').lean();
+    if (!current) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+    const nextTime = input.publishTimeIst ?? current.publishTimeIst ?? '16:00';
+    const changed = input.publishTimeIst !== undefined && nextTime !== current.publishTimeIst;
+    const enabled = input.autoPostEnabled ?? current.autoPostEnabled ?? false;
+    const reenabled = input.autoPostEnabled === true && !current.autoPostEnabled;
+    const account = await InstagramAccount.findOneAndUpdate(filter, {
+      $set: {
+        ...(input.autoPostEnabled !== undefined ? {
+          autoPostEnabled: input.autoPostEnabled,
+          enabled: input.autoPostEnabled
+        } : {}),
+        ...(input.publishTimeIst !== undefined ? {
+          publishTimeIst: input.publishTimeIst,
+          scheduleTimesIst: [input.publishTimeIst]
+        } : {})
+      },
+      ...((changed || reenabled)
+        ? { $unset: { lastAutoPostDate: 1, lastScheduledDateIst: 1, lastScheduledTimeIst: 1 } }
+        : {})
+    }, { new: true, runValidators: true }).lean();
+    if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+    res.json({ account: sanitizeInstagramAccount({ ...account, autoPostEnabled: enabled }) });
+  } catch (error) { next(error); }
+});
+
+router.post('/accounts/:accountId/publish-now', requireInstagramAccess, async (req, res, next) => {
+  try {
+    const account = await InstagramAccount.findOne(getAccountFilter(req.params.accountId)).select('_id').lean();
+    if (!account) return res.status(404).json({ error: 'Connected Instagram account not found.' });
+    try {
+      const result = await publishNextInstagramReel(account._id);
+      await InstagramAccount.updateOne(
+        { _id: account._id },
+        { $set: { lastPostStatus: 'published', lastPostError: '' } }
+      );
+      res.json({ result: { ...result, reel: sanitizeReel(result.reel) } });
+    } catch (error) {
+      if (error.status !== 409) {
+        await InstagramAccount.updateOne(
+          { _id: account._id },
+          { $set: { lastPostStatus: 'failed', lastPostError: error.message } }
+        );
+      }
+      throw error;
+    }
   } catch (error) { next(error); }
 });
 
@@ -135,7 +244,10 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return res.status(400).json({ error: 'Instagram account settings are required.' });
     }
-    const allowed = ['niche', 'language', 'toneAndStyle', 'fixedFooter', 'coreHashtags', 'scheduleTimesIst', 'enabled'];
+    const allowed = [
+      'niche', 'language', 'toneAndStyle', 'fixedFooter', 'coreHashtags',
+      'scheduleTimesIst', 'enabled', 'linkedChannelId'
+    ];
     const keys = Object.keys(input);
     if (!keys.length || keys.some((key) => !allowed.includes(key))) {
       return res.status(400).json({ error: 'Only Instagram algorithm DNA and schedule settings can be updated.' });
@@ -155,6 +267,9 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
         (!Array.isArray(input.coreHashtags) || input.coreHashtags.some((tag) => typeof tag !== 'string'))) {
       return res.status(400).json({ error: 'coreHashtags must be an array of strings.' });
     }
+    if (input.linkedChannelId !== undefined && typeof input.linkedChannelId !== 'string') {
+      return res.status(400).json({ error: 'linkedChannelId must be a channel ID or an empty string.' });
+    }
     const update = {};
     const unset = {};
     for (const field of ['niche', 'language', 'toneAndStyle', 'fixedFooter', 'enabled']) {
@@ -164,6 +279,20 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
       .map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean).slice(0, 20);
     if (input.scheduleTimesIst !== undefined) {
       update.scheduleTimesIst = [...new Set(input.scheduleTimesIst)];
+    }
+    if (input.linkedChannelId !== undefined) {
+      const linkedChannelId = input.linkedChannelId.trim();
+      if (linkedChannelId && !await ChannelProfile.exists({ channelId: linkedChannelId })) {
+        return res.status(404).json({ error: 'YouTube channel profile not found.' });
+      }
+      if (linkedChannelId && await InstagramAccount.exists({
+        linkedChannelId,
+        instagramAccountId: { $ne: req.params.accountId }
+      })) {
+        return res.status(409).json({ error: 'This YouTube channel is already linked to another Instagram account.' });
+      }
+      if (linkedChannelId) update.linkedChannelId = linkedChannelId;
+      else unset.linkedChannelId = 1;
     }
     if (input.scheduleTimesIst !== undefined || input.enabled === true) {
       const current = await InstagramAccount.findOne({ instagramAccountId: req.params.accountId })
@@ -180,7 +309,7 @@ router.patch('/accounts/:accountId', requireInstagramAccess, async (req, res, ne
       }
     }
     const account = await InstagramAccount.findOneAndUpdate(
-      { instagramAccountId: req.params.accountId },
+      getAccountFilter(req.params.accountId),
       { $set: update, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
       { new: true, runValidators: true }
     ).lean();

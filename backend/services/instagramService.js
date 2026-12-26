@@ -20,6 +20,7 @@ const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 120;
 const FFMPEG_TIMEOUT_MS = 480000;
 const PROCESSING_LEASE_MS = 15 * 60 * 1000;
+const SCHEDULER_LEASE_MS = 30 * 60 * 1000;
 const MISSING_STAGED_UPLOAD_ERROR = 'Staged Reel file is missing after a service restart. Restage the video before publishing.';
 const execFileAsync = promisify(execFile);
 const OAUTH_SCOPES = [
@@ -153,6 +154,7 @@ export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) 
           instagramAccountId: page.instagramAccountId,
           pageId: page.id,
           username: page.instagramAccount.username || page.name,
+          displayName: page.instagramAccount.username || page.name,
           accessToken: { ciphertext: token.refreshToken, iv: token.iv, authTag: token.authTag }
         },
         $setOnInsert: { enabled: false }
@@ -167,8 +169,18 @@ export async function connectInstagramAccount(code, { fetchImpl = fetch } = {}) 
 }
 
 export function sanitizeInstagramAccount(account) {
-  const { accessToken, pageId, ...safeAccount } = account;
-  return safeAccount;
+  const { accessToken, pageId, schedulerLeaseExpiresAt, ...safeAccount } = account;
+  return {
+    ...safeAccount,
+    igAccountId: account.igAccountId || account.instagramAccountId,
+    displayName: account.displayName || account.username,
+    linkedChannelId: account.linkedChannelId || '',
+    autoPostEnabled: account.autoPostEnabled ?? account.enabled ?? false,
+    publishTimeIst: account.publishTimeIst || account.scheduleTimesIst?.[0] || '16:00',
+    lastAutoPostDate: account.lastAutoPostDate || account.lastScheduledDateIst || '',
+    lastPostStatus: account.lastPostStatus || 'idle',
+    lastPostError: account.lastPostError || ''
+  };
 }
 
 function getStagedPublicUrl(reelId) {
@@ -795,40 +807,106 @@ async function findNextPublishableStagedReel(accountId) {
   }
 }
 
+export async function publishNextInstagramReel(accountId, options) {
+  const reel = await findNextPublishableStagedReel(accountId);
+  if (!reel) {
+    const error = new Error('No staged Reel is available for this Instagram account.');
+    error.status = 409;
+    throw error;
+  }
+  return optimizeAndPublishInstagramReel(String(reel._id), options);
+}
+
 export async function runInstagramScheduledTrigger({ now = new Date(), publish = optimizeAndPublishInstagramReel } = {}) {
   const schedule = istSchedule(now);
   const accounts = await InstagramAccount.find({
-    enabled: true, scheduleTimesIst: { $elemMatch: { $lte: schedule.time } },
-    $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
-  }).select('_id scheduleTimesIst lastScheduledDateIst lastScheduledTimeIst').lean();
+    $and: [
+      { $or: [{ autoPostEnabled: true }, { enabled: true }] },
+      { $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }] }
+    ]
+  }).select(
+    '_id instagramAccountId autoPostEnabled publishTimeIst lastAutoPostDate lastPostStatus ' +
+    'scheduleTimesIst enabled lastScheduledDateIst lastScheduledTimeIst schedulerLeaseExpiresAt'
+  ).lean();
   const results = [];
   for (const account of accounts) {
+    const isPerAccountSchedule = account.autoPostEnabled === true;
+    const isLegacySchedule = !isPerAccountSchedule &&
+      account.enabled === true && Array.isArray(account.scheduleTimesIst);
+    if (!isPerAccountSchedule && !isLegacySchedule) continue;
     const lastScheduledTime = account.lastScheduledDateIst === schedule.date
       ? account.lastScheduledTimeIst
       : '';
-    const scheduledTime = [...(account.scheduleTimesIst || [])].sort()
-      .find((time) => time <= schedule.time && (!lastScheduledTime || time > lastScheduledTime));
+    const scheduledTime = isPerAccountSchedule
+      ? account.lastAutoPostDate === schedule.date ||
+        !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(account.publishTimeIst || '') ||
+        account.publishTimeIst > schedule.time
+        ? ''
+        : account.publishTimeIst
+      : [...(account.scheduleTimesIst || [])].sort()
+        .find((time) => time <= schedule.time && (!lastScheduledTime || time > lastScheduledTime));
     if (!scheduledTime) continue;
     const claimed = await InstagramAccount.findOneAndUpdate(
       {
         _id: account._id,
-        $nor: [{ lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }],
+        ...(isPerAccountSchedule
+          ? { autoPostEnabled: true, lastAutoPostDate: { $ne: schedule.date } }
+          : { $nor: [{ lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime }] }),
         $or: [{ schedulerLeaseExpiresAt: null }, { schedulerLeaseExpiresAt: { $lte: now } }]
       },
-      { $set: { schedulerLeaseExpiresAt: new Date(now.getTime() + 15 * 60 * 1000) } },
+      { $set: { schedulerLeaseExpiresAt: new Date(now.getTime() + SCHEDULER_LEASE_MS) } },
       { new: true }
     );
     if (!claimed) continue;
     try {
       const reel = await findNextPublishableStagedReel(account._id);
-      if (reel) results.push(await publish(String(reel._id)));
+      if (!reel) {
+        if (isPerAccountSchedule) {
+          await InstagramAccount.updateOne({ _id: account._id }, {
+            $set: { lastPostStatus: 'queued', lastPostError: '' },
+            $unset: { schedulerLeaseExpiresAt: 1 }
+          });
+        } else {
+          await InstagramAccount.updateOne({ _id: account._id }, {
+            $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
+            $unset: { schedulerLeaseExpiresAt: 1 }
+          });
+        }
+        continue;
+      }
+      const result = await publish(String(reel._id));
+      results.push({ accountId: account.instagramAccountId || String(account._id), result });
       await InstagramAccount.updateOne({ _id: account._id }, {
-        $set: { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
+        $set: isPerAccountSchedule
+          ? { lastAutoPostDate: schedule.date, lastPostStatus: 'published', lastPostError: '' }
+          : { lastScheduledDateIst: schedule.date, lastScheduledTimeIst: scheduledTime },
         $unset: { schedulerLeaseExpiresAt: 1 }
       });
     } catch (error) {
-      await InstagramAccount.updateOne({ _id: account._id }, { $unset: { schedulerLeaseExpiresAt: 1 } });
-      console.error(`Scheduled Instagram Reel publish failed for account ${account._id}:`, error.message);
+      console.error(
+        `Scheduled Instagram Reel publish failed for account ${account.instagramAccountId || account._id}:`,
+        error.message
+      );
+      try {
+        await InstagramAccount.updateOne(
+          { _id: account._id },
+          isPerAccountSchedule
+            ? {
+              $set: {
+                lastAutoPostDate: schedule.date,
+                lastPostStatus: 'failed',
+                lastPostError: error.message
+              },
+              $unset: { schedulerLeaseExpiresAt: 1 }
+            }
+            : { $unset: { schedulerLeaseExpiresAt: 1 } }
+        );
+      } catch (statusError) {
+        console.error(
+          `Unable to record scheduled Instagram failure for account ${account.instagramAccountId || account._id}:`,
+          statusError.message
+        );
+      }
     }
   }
   return { results };

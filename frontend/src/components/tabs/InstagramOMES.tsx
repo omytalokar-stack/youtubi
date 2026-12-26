@@ -8,6 +8,15 @@ type InstagramAccount = {
   _id: string;
   instagramAccountId: string;
   username: string;
+  displayName: string;
+  linkedChannelId: string;
+  linkedChannel: { channelId: string; channelTitle: string } | null;
+  isActive: boolean;
+  autoPostEnabled: boolean;
+  publishTimeIst: string;
+  lastAutoPostDate: string;
+  lastPostStatus: 'idle' | 'queued' | 'published' | 'failed';
+  lastPostError: string;
   niche: string;
   language: InstagramLanguage;
   toneAndStyle: string;
@@ -51,12 +60,11 @@ const emptyDna = {
   toneAndStyle: '',
   fixedFooter: '',
   coreHashtags: '',
-  scheduleTimesIst: '',
-  enabled: false
+  linkedChannelId: '',
 };
 
 export function InstagramOMES() {
-  const { setNotice } = useApp();
+  const { channels, setNotice } = useApp();
   const [accounts, setAccounts] = useState<InstagramAccount[]>([]);
   const [reels, setReels] = useState<InstagramReel[]>([]);
   const [sessionReady, setSessionReady] = useState(false);
@@ -67,6 +75,8 @@ export function InstagramOMES() {
   const [dna, setDna] = useState(emptyDna);
   const [connecting, setConnecting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [publishingNow, setPublishingNow] = useState(false);
   const [staging, setStaging] = useState(false);
   const [publishingId, setPublishingId] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
@@ -95,7 +105,7 @@ export function InstagramOMES() {
     setReels(staged);
     setAccountId((current) => connected.some((item) => item.instagramAccountId === current)
       ? current
-      : connected[0]?.instagramAccountId || '');
+      : connected.find((item) => item.isActive)?.instagramAccountId || connected[0]?.instagramAccountId || '');
   }, []);
 
   const loadInsights = useCallback(async () => {
@@ -161,8 +171,7 @@ export function InstagramOMES() {
       toneAndStyle: account.toneAndStyle || '',
       fixedFooter: account.fixedFooter || '',
       coreHashtags: (account.coreHashtags || []).join(', '),
-      scheduleTimesIst: (account.scheduleTimesIst || []).join(', '),
-      enabled: account.enabled
+      linkedChannelId: account.linkedChannelId || '',
     });
   }, [account]);
 
@@ -211,8 +220,7 @@ export function InstagramOMES() {
     try {
       const payload = {
         ...dna,
-        coreHashtags: dna.coreHashtags.split(',').map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean),
-        scheduleTimesIst: dna.scheduleTimesIst.split(',').map((time) => time.trim()).filter(Boolean)
+        coreHashtags: dna.coreHashtags.split(',').map((tag) => tag.trim().replace(/^#/, '')).filter(Boolean)
       };
       await api(`/instagram/accounts/${encodeURIComponent(account.instagramAccountId)}`, {
         method: 'PATCH',
@@ -224,6 +232,63 @@ export function InstagramOMES() {
       setNotice(error instanceof Error ? error.message : 'Could not save Instagram DNA.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function switchAccount(nextAccountId: string) {
+    if (!nextAccountId || nextAccountId === accountId) return;
+    try {
+      await api('/instagram/accounts/switch', {
+        method: 'POST',
+        body: JSON.stringify({ accountId: nextAccountId })
+      });
+      setAccounts((current) => current.map((item) => ({
+        ...item,
+        isActive: item.instagramAccountId === nextAccountId
+      })));
+      setAccountId(nextAccountId);
+      setNotice('Active Instagram account switched.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not switch Instagram accounts.');
+    }
+  }
+
+  async function updateSchedule(update: { autoPostEnabled?: boolean; publishTimeIst?: string }) {
+    if (!account || scheduleSaving) return;
+    setScheduleSaving(true);
+    try {
+      await api(`/instagram/accounts/${encodeURIComponent(account.instagramAccountId)}/schedule`, {
+        method: 'PATCH',
+        body: JSON.stringify(update)
+      });
+      setAccounts((current) => current.map((item) => item._id === account._id
+        ? { ...item, ...update, ...(update.autoPostEnabled !== undefined ? { enabled: update.autoPostEnabled } : {}) }
+        : item));
+      setNotice('Instagram account schedule updated.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not update this Instagram schedule.');
+      await refresh();
+    } finally {
+      setScheduleSaving(false);
+    }
+  }
+
+  async function publishNow() {
+    if (!account || publishingNow) return;
+    setPublishingNow(true);
+    try {
+      const { result } = await api<{ result: { publishedUrl: string } }>(
+        `/instagram/accounts/${encodeURIComponent(account.instagramAccountId)}/publish-now`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      await refresh();
+      await loadInsights();
+      setNotice(result.publishedUrl ? `Reel published: ${result.publishedUrl}` : 'Reel published successfully.');
+    } catch (error) {
+      await refresh().catch(() => undefined);
+      setNotice(error instanceof Error ? error.message : 'Could not publish a Reel for this Instagram account.');
+    } finally {
+      setPublishingNow(false);
     }
   }
 
@@ -338,6 +403,34 @@ export function InstagramOMES() {
       <div className="instagram-header-actions"><div className="channel-lock"><Instagram size={15} /> INSTAGRAM ONLY</div><button className="button button-secondary" onClick={lock}><LogOut size={14} /> Lock session</button></div>
     </div>
 
+    <section className="panel instagram-account-switcher" aria-label="Instagram account controls">
+      <div className="instagram-switcher-select">
+        <label className="field"><span>Active Instagram account</span>
+          <select value={accountId} onChange={(event) => switchAccount(event.target.value)}>
+            {accounts.map((item) => <option key={item._id} value={item.instagramAccountId}>@{item.username}</option>)}
+          </select>
+        </label>
+        {account && <div className="instagram-linked-channel">
+          <span className={`instagram-status-dot status-${account.lastPostStatus}`} />
+          <span>{account.linkedChannel?.channelTitle || 'No YouTube channel linked'}</span>
+        </div>}
+      </div>
+      {account && <div className="instagram-account-schedule">
+        <label className="instagram-schedule-toggle"><span><strong>Auto-post</strong><small>Account-specific daily schedule (IST)</small></span>
+          <button type="button" className={`switch ${account.autoPostEnabled ? 'switch-on' : ''}`} role="switch" aria-checked={account.autoPostEnabled} disabled={scheduleSaving} onClick={() => updateSchedule({ autoPostEnabled: !account.autoPostEnabled })}><span /></button>
+        </label>
+        <label className="field instagram-time-picker"><span>Publish time · IST</span><input type="time" value={account.publishTimeIst || '16:00'} disabled={scheduleSaving} onChange={(event) => {
+          if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.target.value)) {
+            updateSchedule({ publishTimeIst: event.target.value });
+          }
+        }} /></label>
+        <div className="instagram-last-post"><small>Last auto post</small><strong>{account.lastAutoPostDate || 'Never'}</strong>{account.lastPostError && <span title={account.lastPostError} className="instagram-error">{account.lastPostError}</span>}</div>
+        <button className="button button-primary instagram-publish-now" disabled={publishingNow || !activeReels.some((reel) => reel.status === 'staged')} onClick={publishNow}>
+          {publishingNow ? <><LoaderCircle size={14} className="spin" /> Publishing…</> : 'Publish Now'}
+        </button>
+      </div>}
+    </section>
+
     <section className="instagram-stats-grid" aria-label="Instagram account insights">
       <InsightCard icon={<Users size={16} />} label="Total followers" value={formatMetric(insights?.followersTotal)} loading={insightsLoading} />
       <InsightCard icon={<Users size={16} />} label="Followers gained · 7 days" value={formatSignedMetric(insights?.followersGained)} loading={insightsLoading} />
@@ -357,7 +450,6 @@ export function InstagramOMES() {
           <div><strong>{account ? `@${account.username}` : 'No Instagram account connected'}</strong><small>Professional Creator or Business account</small></div>
         </div>
         <div className="instagram-account-actions">
-          {accounts.length > 1 && <label className="field instagram-account-select"><span>Account</span><select value={accountId} onChange={(event) => setAccountId(event.target.value)}>{accounts.map((item) => <option key={item._id} value={item.instagramAccountId}>@{item.username}</option>)}</select></label>}
           <button className="button button-secondary" onClick={connectAccount} disabled={connecting}>{connecting ? <LoaderCircle size={14} className="spin" /> : <Instagram size={14} />}{connecting ? 'Connecting…' : account ? 'Connect another account' : 'Connect Instagram'}</button>
         </div>
       </div>
@@ -365,13 +457,12 @@ export function InstagramOMES() {
         <div className="form-grid instagram-form-grid">
           <label className="field"><span>Niche</span><input value={dna.niche} onChange={(event) => setDna({ ...dna, niche: event.target.value })} placeholder="e.g. devotional stories, food, fitness" /></label>
           <label className="field"><span>Caption language</span><select value={dna.language} onChange={(event) => setDna({ ...dna, language: event.target.value as InstagramLanguage })}><option>Hindi</option><option>Hinglish</option><option>Marathi</option><option>English</option></select></label>
+          <label className="field"><span>Linked YouTube channel</span><select value={dna.linkedChannelId} onChange={(event) => setDna({ ...dna, linkedChannelId: event.target.value })}><option value="">Not linked</option>{channels.map((channel) => <option key={channel.channelId} value={channel.channelId}>{channel.channelTitle}</option>)}</select></label>
           <label className="field field-wide"><span>Caption style</span><textarea rows={2} value={dna.toneAndStyle} onChange={(event) => setDna({ ...dna, toneAndStyle: event.target.value })} placeholder="Describe the voice, tone, pacing, and audience." /></label>
           <label className="field field-wide"><span>Locked account footer <small>Appended to every generated caption</small></span><textarea rows={2} value={dna.fixedFooter} onChange={(event) => setDna({ ...dna, fixedFooter: event.target.value })} placeholder="e.g. Jai Maa Bhavani! Har Har Mahadev!" /></label>
           <label className="field"><span>Core hashtags <small>Comma separated</small></span><input value={dna.coreHashtags} onChange={(event) => setDna({ ...dna, coreHashtags: event.target.value })} placeholder="your-niche, brand-name" /></label>
-          <label className="field"><span>Daily IST publish slots <small>HH:MM, comma separated</small></span><input value={dna.scheduleTimesIst} onChange={(event) => setDna({ ...dna, scheduleTimesIst: event.target.value })} placeholder="11:00, 19:30" /></label>
-          <label className="instagram-schedule-toggle"><span><strong>Enable scheduled optimization</strong><small>Publish the oldest staged Reel at an available IST slot.</small></span><button type="button" className={`switch ${dna.enabled ? 'switch-on' : ''}`} role="switch" aria-checked={dna.enabled} onClick={() => setDna({ ...dna, enabled: !dna.enabled })}><span /></button></label>
         </div>
-        <div className="form-actions instagram-actions"><span className="save-hint">{account.enabled && <><Check size={14} /> Scheduled publishing enabled</>}</span><button className="button button-primary" disabled={saving}>{saving ? 'Saving…' : <><Save size={15} /> Save Instagram DNA</>}</button></div>
+        <div className="form-actions instagram-actions"><span className="save-hint">{account.autoPostEnabled && <><Check size={14} /> Scheduled publishing enabled</>}</span><button className="button button-primary" disabled={saving}>{saving ? 'Saving…' : <><Save size={15} /> Save Instagram DNA</>}</button></div>
       </form>}
     </section> : view === 'history' ? <section className="panel form-panel instagram-panel">
       <div className="instagram-list-heading">

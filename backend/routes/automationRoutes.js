@@ -1,10 +1,12 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import ChannelProfile from '../models/ChannelProfile.js';
 import {
   getPipelineStatus, prepareScheduledRun, publishNow, runScheduledTrigger, subscribeToPipelineStatus
 } from '../services/queueWorkerService.js';
 import { auditChannel } from '../services/analyticsOptimizer.js';
 import { chatWithGemini } from '../services/geminiService.js';
+import { runInstagramScheduledTrigger } from '../services/instagramService.js';
 
 const router = Router();
 const channelIdPattern = /^UC[A-Za-z0-9_-]{22}$/;
@@ -43,6 +45,13 @@ async function triggerScheduled(req, res, next) {
     message: 'Due channel run states saved; scheduled processing started.'
   });
   setImmediate(async () => {
+    if (mongoose.connection.readyState === 1) {
+      runInstagramScheduledTrigger().then((result) => {
+        console.info('Scheduled Instagram trigger completed:', result);
+      }).catch((error) => {
+        console.error('Scheduled Instagram trigger failed:', error);
+      });
+    }
     try {
       while (true) {
         scheduledTriggerPending = false;
