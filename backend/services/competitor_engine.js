@@ -10,6 +10,7 @@ import {
 export const COMPETITOR_CHANNEL_ID_PATTERN = /^UC[A-Za-z0-9_-]{22}$/;
 export const MAX_COMPETITORS = 10;
 export const MAX_SEED_KEYWORDS = 30;
+export const DEFAULT_MINIMUM_OUTLIER_VIEWS = 1000;
 const RECENT_VIDEOS_PER_COMPETITOR = 10;
 const MAX_GEMINI_OUTLIERS = 8;
 const HIGH_VELOCITY_MIN_VIEWS_PER_HOUR = 500;
@@ -18,6 +19,8 @@ const MAX_YOUTUBE_CHANNEL_KEYWORDS_LENGTH = 500;
 const IST_TIME_ZONE = 'Asia/Kolkata';
 const COMPETITOR_DISCOVERY_INTERVAL_MS = 3 * 24 * 60 * 60 * 1000;
 const COMPETITOR_VIEW_DECLINE_RATIO = 0.3;
+const HINDI_CUE_PATTERN = /\b(?:hindi|hinglish|bhakti|bhajan|katha|kahani|gyaan|gyan|shlok|geeta|gita|ramayan|mahabharat|mantra|satsang|pravachan|aarti|dharma|sanatan|krishna|shiv|hanuman|chanakya|niti|desi|puja|pooja|kirtan|upanishad|ved|puran)\b/i;
+const HINDI_MISMATCHED_REGIONAL_SCRIPT_PATTERN = /[\u0C00-\u0C7F\u0B80-\u0BFF\u0D00-\u0D7F\u0C80-\u0CFF]/u;
 
 export function getIstScanTime(date = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
@@ -90,7 +93,11 @@ function parseDurationSeconds(value = '') {
   return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
 }
 
-export function calculateViralOutliers(videos, now = new Date()) {
+export function calculateViralOutliers(videos, now = new Date(), minimumViews = DEFAULT_MINIMUM_OUTLIER_VIEWS) {
+  const parsedMinimumViews = Number(minimumViews);
+  const viewFloor = Number.isFinite(parsedMinimumViews) && parsedMinimumViews >= 0
+    ? parsedMinimumViews
+    : DEFAULT_MINIMUM_OUTLIER_VIEWS;
   const byChannel = new Map();
   for (const video of videos) {
     if (!byChannel.has(video.competitor_channel_id)) byChannel.set(video.competitor_channel_id, []);
@@ -104,16 +111,19 @@ export function calculateViralOutliers(videos, now = new Date()) {
     const ageHours = Math.max(1, (now.getTime() - new Date(video.published_at).getTime()) / 3600000);
     const viewsPerHour = video.views / ageHours;
     const multiplier = baseline > 0 ? video.views / baseline : 0;
+    const meetsViewFloor = video.views >= viewFloor;
     const velocityFlag = ageHours <= 72 &&
       viewsPerHour >= Math.max(HIGH_VELOCITY_MIN_VIEWS_PER_HOUR, baseline / 24);
+    const baselineFlag = meetsViewFloor && multiplier >= 3;
+    const velocityOutlier = meetsViewFloor && velocityFlag;
     return {
       ...video,
       baseline_average_views: Math.round(baseline),
       baseline_multiplier: Number(multiplier.toFixed(2)),
       views_per_hour: Math.round(viewsPerHour),
       published_at_ist: formatIst(video.published_at),
-      viral_outlier: multiplier >= 3 || velocityFlag,
-      viral_reason: multiplier >= 3 ? '3x-or-higher baseline' : velocityFlag ? 'high recent view velocity' : ''
+      viral_outlier: baselineFlag || velocityOutlier,
+      viral_reason: baselineFlag ? '3x-or-higher baseline' : velocityOutlier ? 'high recent view velocity' : ''
     };
   });
 }
@@ -151,7 +161,28 @@ function getRelevanceLanguage(language = '') {
   return /^[a-z]{2}$/.test(normalized) ? normalized : 'en';
 }
 
-export function rankDiscoveredCompetitors(videos, channels = [], now = new Date(), maxAgeDays = 30) {
+function hasHindiRegionalLanguageMismatch(text) {
+  return HINDI_MISMATCHED_REGIONAL_SCRIPT_PATTERN.test(String(text || ''));
+}
+
+function getHindiLanguageMatchScore(text) {
+  const value = String(text || '');
+  if (/[\u0900-\u097F]/u.test(value)) return 2;
+  return HINDI_CUE_PATTERN.test(value) ? 1 : 0;
+}
+
+function filterSearchItemsByLanguage(items, language) {
+  if (language !== 'hi') return items;
+  return items.filter((item) => {
+    const snippet = item.snippet || {};
+    return !hasHindiRegionalLanguageMismatch(
+      `${snippet.channelTitle || ''} ${snippet.title || ''} ${snippet.description || ''}`
+    );
+  });
+}
+
+export function rankDiscoveredCompetitors(videos, channels = [], now = new Date(), maxAgeDays = 30, targetLanguage = '') {
+  const isHindiTarget = getRelevanceLanguage(targetLanguage) === 'hi';
   const channelStats = new Map(channels.map((channel) => [channel.id, channel]));
   const candidates = new Map();
   for (const video of videos) {
@@ -160,15 +191,25 @@ export function rankDiscoveredCompetitors(videos, channels = [], now = new Date(
     if (!channelId || !Number.isFinite(publishedAt.getTime()) ||
         publishedAt.getTime() < now.getTime() - maxAgeDays * 86400000 ||
         publishedAt.getTime() > now.getTime()) continue;
+    const channel = channelStats.get(channelId);
+    const channelText = `${channel?.snippet?.title || ''} ${channel?.snippet?.description || ''}`;
+    const videoText = `${video.snippet?.title || ''} ${video.snippet?.description || ''}`;
+    if (isHindiTarget &&
+        (hasHindiRegionalLanguageMismatch(channelText) || hasHindiRegionalLanguageMismatch(videoText))) continue;
+    const languageMatchScore = isHindiTarget
+      ? getHindiLanguageMatchScore(`${channelText} ${videoText}`)
+      : 0;
     const candidate = candidates.get(channelId) || {
       channel_id: channelId,
-      channel_title: channelStats.get(channelId)?.snippet?.title || video.snippet?.channelTitle || '',
-      subscriber_count: Number(channelStats.get(channelId)?.statistics?.subscriberCount || 0),
+      channel_title: channel?.snippet?.title || video.snippet?.channelTitle || '',
+      subscriber_count: Number(channel?.statistics?.subscriberCount || 0),
+      language_match_score: languageMatchScore,
       recent_video_count: 0,
       total_views: 0,
       total_views_per_hour: 0,
       last_video_published_at: publishedAt
     };
+    candidate.language_match_score = Math.max(candidate.language_match_score, languageMatchScore);
     const views = Number(video.statistics?.viewCount || 0);
     const ageHours = Math.max(1, (now.getTime() - publishedAt.getTime()) / 3600000);
     candidate.recent_video_count += 1;
@@ -181,6 +222,7 @@ export function rankDiscoveredCompetitors(videos, channels = [], now = new Date(
     channel_id: candidate.channel_id,
     channel_title: candidate.channel_title,
     subscriber_count: candidate.subscriber_count,
+    language_match_score: candidate.language_match_score,
     recent_video_count: candidate.recent_video_count,
     average_views: Math.round(candidate.total_views / candidate.recent_video_count),
     views_per_hour: Math.round(candidate.total_views_per_hour / candidate.recent_video_count),
@@ -195,11 +237,13 @@ function selectBalancedCandidates(candidates, limit) {
         selected.length < limit) selected.push(candidate);
   };
   const leaders = candidates.slice().sort((left, right) =>
+    (right.language_match_score || 0) - (left.language_match_score || 0) ||
     right.average_views - left.average_views ||
     right.subscriber_count - left.subscriber_count ||
     right.recent_video_count - left.recent_video_count
   );
   const rising = candidates.slice().sort((left, right) =>
+    (right.language_match_score || 0) - (left.language_match_score || 0) ||
     right.views_per_hour - left.views_per_hour ||
     right.recent_video_count - left.recent_video_count ||
     right.average_views - left.average_views
@@ -210,6 +254,7 @@ function selectBalancedCandidates(candidates, limit) {
   candidates
     .slice()
     .sort((left, right) =>
+      (right.language_match_score || 0) - (left.language_match_score || 0) ||
       right.recent_video_count - left.recent_video_count ||
       right.views_per_hour - left.views_per_hour ||
       right.average_views - left.average_views
@@ -254,6 +299,20 @@ function getUniqueSearchChannelIds(items, excludedIds = []) {
   return new Set(items
     .map((item) => item.snippet?.channelId)
     .filter((id) => id && !excluded.has(id)));
+}
+
+function getLanguageMatchedSearchChannelIds(items, channels, targetLanguage, excludedIds = []) {
+  const channelById = new Map(channels.map((channel) => [channel.id, channel]));
+  return new Set([...getUniqueSearchChannelIds(items, excludedIds)].filter((id) => {
+    if (targetLanguage !== 'hi') return true;
+    const channelText = `${channelById.get(id)?.snippet?.title || ''} ${channelById.get(id)?.snippet?.description || ''}`;
+    if (hasHindiRegionalLanguageMismatch(channelText)) return false;
+    const videoText = items
+      .filter((item) => item.snippet?.channelId === id)
+      .map((item) => `${item.snippet?.channelTitle || ''} ${item.snippet?.title || ''} ${item.snippet?.description || ''}`)
+      .join(' ');
+    return getHindiLanguageMatchScore(`${channelText} ${videoText}`) > 0;
+  }));
 }
 
 export async function discoverCompetitors(channelId, {
@@ -333,11 +392,13 @@ export async function discoverCompetitors(channelId, {
       ...(language ? { relevanceLanguage: language } : {})
     };
     const response = await youtube.search.list(params);
-    const items = response.data.items || [];
-    searchRuns.push({ query, windowDays, language, items });
+    const rawItems = response.data.items || [];
+    const items = filterSearchItemsByLanguage(rawItems, relevanceLanguage);
+    searchRuns.push({ query, windowDays, language, items: rawItems });
     logDiscovery(
       `[CompetitorDiscovery] channel_id=${channelId} q=${JSON.stringify(query)} ` +
-      `published_days=${windowDays} relevanceLanguage=${language || 'any'} raw_search_result_count=${items.length}`
+      `published_days=${windowDays} relevanceLanguage=${language || 'any'} raw_search_result_count=${rawItems.length} ` +
+      `language_filtered_result_count=${items.length}`
     );
     return items;
   };
@@ -347,24 +408,22 @@ export async function discoverCompetitors(channelId, {
     finalQuery = primaryKeyword;
     searchItems = await search(finalQuery, 30, relevanceLanguage);
   }
-  let uniqueChannelIds = getUniqueSearchChannelIds(searchItems, [channelId, ...manualIds]);
+  searchItems = searchItems.filter((item) =>
+    item.snippet?.channelId !== channelId && !manualIds.includes(item.snippet?.channelId)
+  );
   let searchWindowDays = 30;
-  if (uniqueChannelIds.size < 5) {
+  let usedBroadSearch = false;
+  if (!searchItems.length) {
     const broaderItems = await search(finalQuery, 90);
-    searchItems = mergeDiscoverySearchItems(
-      [searchItems, broaderItems],
-      25,
-      [channelId, ...manualIds]
-    );
-    uniqueChannelIds = getUniqueSearchChannelIds(searchItems, [channelId, ...manualIds]);
-    searchWindowDays = 90;
-  } else {
-    searchItems = searchItems.filter((item) =>
+    searchItems = broaderItems.filter((item) =>
       item.snippet?.channelId !== channelId && !manualIds.includes(item.snippet?.channelId)
     );
+    searchWindowDays = 90;
+    usedBroadSearch = true;
   }
-  const totalRawSearchResults = searchRuns.reduce((sum, run) => sum + run.items.length, 0);
-  const videoIds = [...new Set(searchItems.map((item) => item.id?.videoId).filter(Boolean))];
+  let totalRawSearchResults = searchRuns.reduce((sum, run) => sum + run.items.length, 0);
+  let uniqueChannelIds = new Set();
+  let videoIds = [...new Set(searchItems.map((item) => item.id?.videoId).filter(Boolean))];
   if (!videoIds.length) {
     logDiscovery(
       `[CompetitorDiscovery] channel_id=${channelId} q=${JSON.stringify(finalQuery)} ` +
@@ -381,26 +440,55 @@ export async function discoverCompetitors(channelId, {
     const savedConfig = await saveConfig(channelId, update);
     return { config: savedConfig || { ...config, ...update }, discovered: [], cached: false };
   }
-  const searchChannelIds = [...new Set(searchItems.map((item) => item.snippet?.channelId).filter(Boolean))];
-  const [videoResponse, channelResponse] = await Promise.all([
-    youtube.videos.list({
+  let searchChannelIds = [...new Set(searchItems.map((item) => item.snippet?.channelId).filter(Boolean))];
+  const channelDetails = new Map();
+  const fetchChannelDetails = async (ids) => {
+    if (!ids.length) return;
+    const response = await youtube.channels.list({
       part: ['snippet', 'statistics'],
-      id: videoIds,
-      maxResults: 25
-    }),
-    searchChannelIds.length
-      ? youtube.channels.list({
-        part: ['snippet', 'statistics'],
-        id: searchChannelIds,
-        maxResults: 50
-      })
-      : Promise.resolve({ data: { items: [] } })
-  ]);
+      id: ids,
+      maxResults: 50
+    });
+    for (const channel of response.data.items || []) channelDetails.set(channel.id, channel);
+  };
+  await fetchChannelDetails(searchChannelIds);
+  uniqueChannelIds = getLanguageMatchedSearchChannelIds(
+    searchItems,
+    [...channelDetails.values()],
+    relevanceLanguage,
+    [channelId, ...manualIds]
+  );
+  if (!usedBroadSearch && uniqueChannelIds.size < 5) {
+    const broaderItems = await search(finalQuery, 90);
+    totalRawSearchResults = searchRuns.reduce((sum, run) => sum + run.items.length, 0);
+    searchItems = mergeDiscoverySearchItems(
+      [searchItems, broaderItems],
+      25,
+      [channelId, ...manualIds]
+    );
+    searchWindowDays = 90;
+    videoIds = [...new Set(searchItems.map((item) => item.id?.videoId).filter(Boolean))];
+    searchChannelIds = [...new Set(searchItems.map((item) => item.snippet?.channelId).filter(Boolean))];
+    const knownChannelIds = new Set(channelDetails.keys());
+    await fetchChannelDetails(searchChannelIds.filter((id) => !knownChannelIds.has(id)));
+    uniqueChannelIds = getLanguageMatchedSearchChannelIds(
+      searchItems,
+      [...channelDetails.values()],
+      relevanceLanguage,
+      [channelId, ...manualIds]
+    );
+  }
+  const videoResponse = await youtube.videos.list({
+    part: ['snippet', 'statistics'],
+    id: videoIds,
+    maxResults: 25
+  });
   const rankedCandidates = rankDiscoveredCompetitors(
     videoResponse.data.items || [],
-    channelResponse.data.items || [],
+    [...channelDetails.values()],
     now,
-    searchWindowDays
+    searchWindowDays,
+    relevanceLanguage
   );
   const nonSelfCandidates = rankedCandidates.filter((candidate) => candidate.channel_id !== channelId);
   const candidates = nonSelfCandidates.filter((candidate) => !manualIds.includes(candidate.channel_id));
@@ -640,7 +728,7 @@ export async function analyzeCompetitorChannel(channelId, now = new Date()) {
     fetchCompetitorVideos(channelId, config.competitor_channel_ids)
   ]);
   if (!profile) throw new Error('Connected channel profile was not found.');
-  const scored = calculateViralOutliers(videos, now);
+  const scored = calculateViralOutliers(videos, now, config.minimum_outlier_views);
   const viralOutliers = scored.filter((video) => video.viral_outlier);
   const analyses = await analyzeOutliers(channelId, viralOutliers, profile, config);
   const enriched = viralOutliers.map((video) => ({

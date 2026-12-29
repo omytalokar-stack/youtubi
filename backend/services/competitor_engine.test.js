@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import CompetitorInsight from '../models/CompetitorInsight.js';
 import {
-  applyAutomatedCompetitorRecommendations, calculateViralOutliers, discoverCompetitors, formatIst,
+  applyAutomatedCompetitorRecommendations, calculateViralOutliers, discoverCompetitors,
+  DEFAULT_MINIMUM_OUTLIER_VIEWS, formatIst,
   getCooldownStatus, mergeChannelKeywords, rankDiscoveredCompetitors
 } from './competitor_engine.js';
 
@@ -15,6 +16,7 @@ test('competitor config automation defaults SEO on and metadata off', () => {
   });
   assert.equal(config.auto_apply_seo, true);
   assert.equal(config.auto_apply_metadata, false);
+  assert.equal(config.minimum_outlier_views, DEFAULT_MINIMUM_OUTLIER_VIEWS);
   assert.equal(config.auto_discover_competitors, true);
   assert.equal(config.last_successful_scan_date_ist, '');
   assert.equal(config.last_scan_attempt_at, null);
@@ -35,7 +37,7 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
       id: `video-${index}`,
       snippet: {
         channelId: id,
-        channelTitle: `Channel ${index}`,
+        channelTitle: `Hindi Channel ${index}`,
         publishedAt: new Date(now.getTime() - ageHours * 3600000).toISOString()
       },
       statistics: { viewCount: String(views) }
@@ -52,7 +54,7 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
   }));
   const channelItems = candidateIds.map((id, index) => ({
     id,
-    snippet: { title: `Channel ${index}` },
+    snippet: { title: `Hindi Channel ${index}` },
     statistics: { subscriberCount: String(index ? index * 1000 : 5000000) }
   }));
   let searchCalls = 0;
@@ -217,6 +219,124 @@ test('discovery retries the primary keyword, then broadens to 90 days without la
   ));
 });
 
+test('Hindi discovery excludes Telugu-script channels and prioritizes Hindi language evidence', async () => {
+  const targetId = `UC${'a'.repeat(22)}`;
+  const hindiIds = ['b', 'c', 'd', 'e', 'f'].map((letter) => `UC${letter.repeat(22)}`);
+  const teluguId = `UC${'g'.repeat(22)}`;
+  const fallbackId = `UC${'h'.repeat(22)}`;
+  const videos = [
+    ...hindiIds.map((id, index) => ({
+      id: `hindi-video-${index}`,
+      snippet: {
+        channelId: id,
+        channelTitle: `Hindi Channel ${index}`,
+        title: index === 0 ? '\u0915\u0925\u093e' : 'Hindi stories',
+        description: '',
+        publishedAt: new Date(now.getTime() - 2 * 86400000).toISOString()
+      },
+      statistics: { viewCount: String(index === 0 ? 1000 : 10000 - index * 1000) }
+    })),
+    {
+      id: 'telugu-video',
+      snippet: {
+        channelId: teluguId,
+        channelTitle: '\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41 Channel',
+        title: '\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41 video',
+        description: '',
+        publishedAt: new Date(now.getTime() - 2 * 86400000).toISOString()
+      },
+      statistics: { viewCount: '500000' }
+    },
+    {
+      id: 'fallback-video',
+      snippet: {
+        channelId: fallbackId,
+        channelTitle: 'Hindi Channel',
+        title: 'Hindi gyaan',
+        description: '',
+        publishedAt: new Date(now.getTime() - 3 * 86400000).toISOString()
+      },
+      statistics: { viewCount: '8000' }
+    }
+  ];
+  const searchItems = videos.slice(0, hindiIds.length + 1)
+    .map((video) => ({ id: { videoId: video.id }, snippet: video.snippet }));
+  const channelItems = [
+    ...hindiIds.map((id, index) => ({
+      id,
+      snippet: {
+        title: `Hindi Channel ${index}`,
+        description: index === 0
+          ? 'Bhakti stories and Hindi kahani'
+          : index === hindiIds.length - 1
+            ? '\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41 description'
+            : 'English description'
+      },
+      statistics: { subscriberCount: '1000' }
+    })),
+    {
+      id: teluguId,
+      snippet: {
+        title: '\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41 Channel',
+        description: '\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41 description'
+      },
+      statistics: { subscriberCount: '1000000' }
+    },
+    {
+      id: fallbackId,
+      snippet: { title: 'Hindi Channel', description: 'Hindi gyaan' },
+      statistics: { subscriberCount: '1000' }
+    }
+  ];
+  let searchCalls = 0;
+  const searchParams = [];
+  const result = await discoverCompetitors(targetId, {
+    now,
+    loadConfig: async () => ({
+      channel_id: targetId,
+      niche: 'stories',
+      seed_keywords: [],
+      manual_competitor_channel_ids: [],
+      competitor_channel_ids: [],
+      competitor_sources: [],
+      last_discovery_at: null
+    }),
+    loadProfile: async () => ({
+      channelId: targetId,
+      niche: 'stories',
+      language: 'Hindi',
+      metadataBlueprint: { coreTags: [] }
+    }),
+    getAuth: async () => ({}),
+    createYoutube: () => ({
+      search: {
+        list: async (params) => {
+          searchCalls += 1;
+          searchParams.push(params);
+          return { data: { items: searchCalls === 1
+            ? searchItems
+            : videos.map((video) => ({ id: { videoId: video.id }, snippet: video.snippet })) } };
+        }
+      },
+      videos: { list: async () => ({ data: { items: videos } }) },
+      channels: { list: async () => ({ data: { items: channelItems } }) }
+    }),
+    saveConfig: async (_id, update) => ({ channel_id: targetId, ...update })
+  });
+
+  assert.equal(searchCalls, 2);
+  assert.equal(searchParams[1].publishedAfter, new Date(now.getTime() - 90 * 86400000).toISOString());
+  assert.equal(Object.hasOwn(searchParams[1], 'relevanceLanguage'), false);
+  assert.equal(result.discovered.length, 5);
+  assert.ok(result.discovered.every((id) => hindiIds.includes(id) || id === fallbackId));
+  assert.ok(result.discovered.includes(fallbackId));
+  assert.ok(!result.discovered.includes(hindiIds[hindiIds.length - 1]));
+  assert.ok(!result.discovered.includes(teluguId));
+  assert.equal(result.config.competitor_sources[0].channel_id, hindiIds[0]);
+  assert.ok(result.config.competitor_sources[0].average_views <
+    result.config.competitor_sources[1].average_views);
+});
+
 test('discovery ranking excludes stale videos and measures recent velocity', () => {
   const channelId = `UC${'x'.repeat(22)}`;
   const ranked = rankDiscoveredCompetitors([
@@ -267,6 +387,24 @@ test('competitor outlier scoring flags recent high view velocity independently',
   assert.equal(scored[0].baseline_multiplier, 0.16);
   assert.equal(scored[0].viral_outlier, true);
   assert.equal(scored[0].viral_reason, 'high recent view velocity');
+});
+
+test('minimum outlier view floor suppresses low-view videos and is configurable', () => {
+  const videos = [
+    { competitor_channel_id: 'UCone', views: 100, published_at: '2026-01-15T11:00:00.000Z' },
+    ...Array.from({ length: 9 }, () => ({
+      competitor_channel_id: 'UCone',
+      views: 10,
+      published_at: '2026-01-01T12:00:00.000Z'
+    }))
+  ];
+
+  const scored = calculateViralOutliers(videos, now);
+  assert.ok(scored[0].baseline_multiplier >= 3);
+  assert.equal(scored[0].viral_outlier, false);
+  assert.equal(scored[0].viral_reason, '');
+
+  assert.equal(calculateViralOutliers(videos, now, 50)[0].viral_outlier, true);
 });
 
 test('channel metadata cooldown is locked until the configured 14 to 30 day period passes', () => {

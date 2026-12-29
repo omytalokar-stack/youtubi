@@ -158,6 +158,7 @@ function createCompetitorRouter(dependencies = {}) {
           cooldown_days: config.cooldown_days,
           auto_apply_seo: config.auto_apply_seo !== false,
           auto_apply_metadata: config.auto_apply_metadata === true,
+          minimum_outlier_views: config.minimum_outlier_views ?? 1000,
           last_metadata_change_at: config.last_metadata_change_at,
           last_successful_scan_date_ist: config.last_successful_scan_date_ist || '',
           last_scan_attempt_at: config.last_scan_attempt_at || null,
@@ -177,7 +178,7 @@ function createCompetitorRouter(dependencies = {}) {
       }
       const allowedKeys = [
         'niche', 'seed_keywords', 'competitor_channel_ids', 'cooldown_days',
-        'auto_apply_seo', 'auto_apply_metadata', 'auto_discover_competitors'
+        'auto_apply_seo', 'auto_apply_metadata', 'auto_discover_competitors', 'minimum_outlier_views'
       ];
       if (Object.keys(input).some((key) => !allowedKeys.includes(key))) {
         return res.status(400).json({ error: 'Unsupported competitor config field.' });
@@ -199,6 +200,11 @@ function createCompetitorRouter(dependencies = {}) {
       if (input.cooldown_days !== undefined &&
           (!Number.isInteger(input.cooldown_days) || input.cooldown_days < 14 || input.cooldown_days > 30)) {
         return res.status(400).json({ error: 'cooldown_days must be an integer from 14 to 30.' });
+      }
+      if (input.minimum_outlier_views !== undefined &&
+          (!Number.isInteger(input.minimum_outlier_views) ||
+            input.minimum_outlier_views < 0 || input.minimum_outlier_views > 1000000000)) {
+        return res.status(400).json({ error: 'minimum_outlier_views must be an integer from 0 to 1000000000.' });
       }
       if (['auto_apply_seo', 'auto_apply_metadata', 'auto_discover_competitors'].some((key) =>
         input[key] !== undefined && typeof input[key] !== 'boolean'

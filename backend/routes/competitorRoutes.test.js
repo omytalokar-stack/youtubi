@@ -39,7 +39,8 @@ test('competitor config updates remain scoped to the requested connected channel
         competitor_channel_ids: ['@science'],
         auto_discover_competitors: true,
         auto_apply_seo: true,
-        auto_apply_metadata: false
+        auto_apply_metadata: false,
+        minimum_outlier_views: 2500
       })
     });
     assert.equal(response.status, 200);
@@ -53,7 +54,8 @@ test('competitor config updates remain scoped to the requested connected channel
           competitor_channel_ids: [competitorId],
           auto_discover_competitors: true,
           auto_apply_seo: true,
-          auto_apply_metadata: false
+          auto_apply_metadata: false,
+          minimum_outlier_views: 2500
         }
       }
     ]);
@@ -65,6 +67,13 @@ test('competitor config updates remain scoped to the requested connected channel
       body: JSON.stringify({ auto_apply_metadata: 'yes' })
     });
     assert.equal(invalidToggle.status, 400);
+
+    const invalidViewFloor = await fetch(`http://127.0.0.1:${server.address().port}/api/competitors/${channelId}/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ minimum_outlier_views: -1 })
+    });
+    assert.equal(invalidViewFloor.status, 400);
   } finally {
     server.close();
     await once(server, 'close');

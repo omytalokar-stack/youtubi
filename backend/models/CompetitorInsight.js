@@ -26,6 +26,7 @@ const CompetitorInsightSchema = new mongoose.Schema({
   last_discovery_attempt_at: { type: Date, default: null },
   auto_apply_seo: { type: Boolean, default: true },
   auto_apply_metadata: { type: Boolean, default: false },
+  minimum_outlier_views: { type: Number, min: 0, max: 1000000000, default: 1000 },
   last_metadata_change_at: { type: Date, default: null },
   cooldown_days: { type: Number, min: 14, max: 30, default: 14 },
   seo_rules: { type: [mongoose.Schema.Types.Mixed], default: [] },
