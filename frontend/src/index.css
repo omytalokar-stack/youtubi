@@ -654,6 +654,10 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
   .competitor-pill button { display: grid; width: 20px; height: 20px; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--subtle); cursor: pointer; }
   .competitor-pill button:hover { background: var(--red); color: white; }
   .competitor-manager-footer, .competitor-action-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--line-soft); }
+  .competitor-manager-actions { display: flex; align-items: center; gap: 8px; }
+  .competitor-source-badge { padding: 3px 5px; border-radius: 4px; font: 8px 'DM Mono', monospace; white-space: nowrap; }
+  .competitor-source-badge.auto { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent-strong); }
+  .competitor-source-badge.manual { background: color-mix(in srgb, var(--green) 12%, transparent); color: var(--green); }
   .competitor-error, .competitor-inline-error { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--red) 7%, var(--panel)); color: var(--red); font-size: 11px; }
   .competitor-inline-error { margin-top: 12px; }
   .competitor-loading, .competitor-running, .competitor-empty { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 90px; color: var(--muted); font-size: 11px; }
@@ -702,6 +706,7 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
   .competitor-auto-options { grid-template-columns: 1fr; }
   .competitor-list-field { grid-column: auto; }
   .competitor-manager-footer, .competitor-action-footer { align-items: stretch; flex-direction: column; }
+  .competitor-manager-actions { flex-wrap: wrap; }
   .outlier-card { gap: 10px; }
   .outlier-image { width: 115px; flex-basis: 115px; }
   .outlier-patterns { grid-template-columns: 1fr; }

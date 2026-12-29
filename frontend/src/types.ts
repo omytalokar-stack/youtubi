@@ -185,11 +185,28 @@ export type CompetitorConfig = {
   niche: string;
   seed_keywords: string[];
   competitor_channel_ids: string[];
+  manual_competitor_channel_ids: string[];
+  competitor_sources: {
+    channel_id: string;
+    auto_discovered: boolean;
+    last_discovery_at: string | null;
+    source: 'auto' | 'manual';
+    channel_title?: string;
+    average_views?: number;
+    recent_video_count?: number;
+    views_per_hour?: number;
+    last_video_published_at?: string | null;
+  }[];
+  auto_discover_competitors: boolean;
+  last_discovery_at: string | null;
+  last_discovery_attempt_at?: string | null;
   cooldown_days: number;
   auto_apply_seo: boolean;
   auto_apply_metadata: boolean;
   last_metadata_change_at: string | null;
-  analysis_status: 'idle' | 'queued' | 'running' | 'completed' | 'failed';
+  last_successful_scan_date_ist?: string;
+  last_scan_attempt_at?: string | null;
+  analysis_status: 'idle' | 'running' | 'completed' | 'failed';
   seo_rules?: {
     suggested_topics: string[];
     script_hook_tweaks: string[];

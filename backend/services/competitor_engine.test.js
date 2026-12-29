@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import CompetitorInsight from '../models/CompetitorInsight.js';
 import {
-  applyAutomatedCompetitorRecommendations, calculateViralOutliers, formatIst, getCooldownStatus,
-  mergeChannelKeywords
+  applyAutomatedCompetitorRecommendations, calculateViralOutliers, discoverCompetitors, formatIst,
+  getCooldownStatus, mergeChannelKeywords, rankDiscoveredCompetitors
 } from './competitor_engine.js';
 
 const now = new Date('2026-01-15T12:00:00.000Z');
@@ -15,6 +15,131 @@ test('competitor config automation defaults SEO on and metadata off', () => {
   });
   assert.equal(config.auto_apply_seo, true);
   assert.equal(config.auto_apply_metadata, false);
+  assert.equal(config.auto_discover_competitors, true);
+  assert.equal(config.last_successful_scan_date_ist, '');
+  assert.equal(config.last_scan_attempt_at, null);
+  assert.equal(config.last_discovery_attempt_at, null);
+  assert.equal(config.analysis_status, 'idle');
+});
+
+test('competitor discovery ranks recent leaders and fast risers, preserves manual pins, and caches searches', async () => {
+  const targetId = `UC${'a'.repeat(22)}`;
+  const manualId = `UC${'z'.repeat(22)}`;
+  const oldAutoId = `UC${'b'.repeat(22)}`;
+  const candidateIds = ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'n']
+    .map((letter) => `UC${letter.repeat(22)}`);
+  const videos = candidateIds.map((id, index) => {
+    const ageHours = id === candidateIds[1] ? 24 * 20 : id === candidateIds[2] ? 12 : 24 * 4;
+    const views = id === oldAutoId ? 100 : id === candidateIds[1] ? 1000000 : id === candidateIds[2] ? 80000 : 10000 + index;
+    return {
+      id: `video-${index}`,
+      snippet: {
+        channelId: id,
+        channelTitle: `Channel ${index}`,
+        publishedAt: new Date(now.getTime() - ageHours * 3600000).toISOString()
+      },
+      statistics: { viewCount: String(views) }
+    };
+  });
+  videos.push({
+    id: 'target-video',
+    snippet: { channelId: targetId, publishedAt: new Date(now.getTime() - 3600000).toISOString() },
+    statistics: { viewCount: '500000' }
+  });
+  const searchItems = videos.map((video) => ({
+    id: { videoId: video.id },
+    snippet: video.snippet
+  }));
+  const channelItems = candidateIds.map((id, index) => ({
+    id,
+    snippet: { title: `Channel ${index}` },
+    statistics: { subscriberCount: String(index ? index * 1000 : 5000000) }
+  }));
+  let searchCalls = 0;
+  let savedConfig = {
+    channel_id: targetId,
+    niche: '',
+    seed_keywords: [],
+    competitor_channel_ids: [manualId, oldAutoId],
+    manual_competitor_channel_ids: [manualId],
+    competitor_sources: [
+      { channel_id: manualId, source: 'manual', auto_discovered: false },
+      { channel_id: oldAutoId, source: 'auto', auto_discovered: true, average_views: 1000 }
+    ],
+    last_discovery_at: null
+  };
+  let searchParams;
+  const youtube = {
+    search: {
+      list: async (params) => {
+        searchCalls += 1;
+        searchParams = params;
+        return { data: { items: searchItems } };
+      }
+    },
+    videos: { list: async () => ({ data: { items: videos } }) },
+    channels: { list: async () => ({ data: { items: channelItems } }) }
+  };
+  const options = {
+    now,
+    loadConfig: async () => ({ ...savedConfig }),
+    loadProfile: async () => ({
+      channelId: targetId,
+      niche: 'folklore',
+      language: 'Hindi',
+      metadataBlueprint: { coreTags: ['ancient India'] }
+    }),
+    getAuth: async (id) => {
+      assert.equal(id, targetId);
+      return {};
+    },
+    createYoutube: () => youtube,
+    saveConfig: async (_id, update) => {
+      savedConfig = { ...savedConfig, ...update };
+      return { ...savedConfig };
+    }
+  };
+
+  const result = await discoverCompetitors(targetId, options);
+  assert.equal(searchCalls, 1);
+  assert.equal(searchParams.q, 'folklore ancient India');
+  assert.equal(searchParams.order, 'viewCount');
+  assert.equal(searchParams.type, 'video');
+  assert.equal(searchParams.maxResults, 25);
+  assert.equal(searchParams.relevanceLanguage, 'hi');
+  assert.equal(searchParams.publishedAfter, new Date(now.getTime() - 30 * 86400000).toISOString());
+  assert.equal(result.config.competitor_channel_ids.length, 10);
+  assert.equal(result.config.competitor_channel_ids[0], manualId);
+  assert.ok(result.discovered.includes(candidateIds[1]));
+  assert.ok(result.discovered.includes(candidateIds[2]));
+  assert.ok(!result.discovered.includes(oldAutoId));
+  assert.equal(result.config.competitor_sources.find((source) => source.channel_id === manualId).source, 'manual');
+  assert.equal(result.config.competitor_sources.find((source) => source.channel_id === candidateIds[1]).auto_discovered, true);
+  assert.equal(result.config.last_discovery_at.getTime(), now.getTime());
+
+  const cached = await discoverCompetitors(targetId, {
+    ...options,
+    now: new Date(now.getTime() + 86400000)
+  });
+  assert.equal(cached.cached, true);
+  assert.equal(searchCalls, 1);
+});
+
+test('discovery ranking excludes stale videos and measures recent velocity', () => {
+  const channelId = `UC${'x'.repeat(22)}`;
+  const ranked = rankDiscoveredCompetitors([
+    {
+      snippet: { channelId, publishedAt: new Date(now.getTime() - 3600000).toISOString() },
+      statistics: { viewCount: '1200' }
+    },
+    {
+      snippet: { channelId, publishedAt: new Date(now.getTime() - 31 * 86400000).toISOString() },
+      statistics: { viewCount: '500000' }
+    }
+  ], [], now);
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].recent_video_count, 1);
+  assert.equal(ranked[0].views_per_hour, 1200);
 });
 
 test('competitor outlier scoring uses each competitor average and flags 3x videos', () => {

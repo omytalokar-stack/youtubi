@@ -15,6 +15,24 @@ const MAX_GEMINI_OUTLIERS = 8;
 const HIGH_VELOCITY_MIN_VIEWS_PER_HOUR = 500;
 const YOUTUBE_EDIT_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 const MAX_YOUTUBE_CHANNEL_KEYWORDS_LENGTH = 500;
+const IST_TIME_ZONE = 'Asia/Kolkata';
+const COMPETITOR_DISCOVERY_INTERVAL_MS = 3 * 24 * 60 * 60 * 1000;
+const COMPETITOR_VIEW_DECLINE_RATIO = 0.3;
+
+export function getIstScanTime(date = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date).map(({ type, value }) => [type, value]));
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    hour: Number(parts.hour)
+  };
+}
 
 const cleanStringList = (values, maxItems) => [...new Set(
   values.map((value) => String(value).trim()).filter(Boolean)
@@ -123,6 +141,212 @@ export async function resolveCompetitorChannelIds(channelId, inputs) {
     }
   }
   return [...new Set([...ids, ...resolved])];
+}
+
+function getRelevanceLanguage(language = '') {
+  const normalized = String(language || '').trim().toLowerCase();
+  if (normalized === 'hindi' || normalized === 'hinglish' || normalized === 'hi') return 'hi';
+  if (normalized === 'marathi' || normalized === 'mr') return 'mr';
+  if (normalized === 'english' || normalized === 'en') return 'en';
+  return /^[a-z]{2}$/.test(normalized) ? normalized : 'en';
+}
+
+export function rankDiscoveredCompetitors(videos, channels = [], now = new Date()) {
+  const channelStats = new Map(channels.map((channel) => [channel.id, channel]));
+  const candidates = new Map();
+  for (const video of videos) {
+    const channelId = video.snippet?.channelId;
+    const publishedAt = new Date(video.snippet?.publishedAt || '');
+    if (!channelId || !Number.isFinite(publishedAt.getTime()) ||
+        publishedAt.getTime() < now.getTime() - 30 * 86400000 ||
+        publishedAt.getTime() > now.getTime()) continue;
+    const candidate = candidates.get(channelId) || {
+      channel_id: channelId,
+      channel_title: channelStats.get(channelId)?.snippet?.title || video.snippet?.channelTitle || '',
+      subscriber_count: Number(channelStats.get(channelId)?.statistics?.subscriberCount || 0),
+      recent_video_count: 0,
+      total_views: 0,
+      total_views_per_hour: 0,
+      last_video_published_at: publishedAt
+    };
+    const views = Number(video.statistics?.viewCount || 0);
+    const ageHours = Math.max(1, (now.getTime() - publishedAt.getTime()) / 3600000);
+    candidate.recent_video_count += 1;
+    candidate.total_views += views;
+    candidate.total_views_per_hour += views / ageHours;
+    if (publishedAt > candidate.last_video_published_at) candidate.last_video_published_at = publishedAt;
+    candidates.set(channelId, candidate);
+  }
+  return [...candidates.values()].map((candidate) => ({
+    channel_id: candidate.channel_id,
+    channel_title: candidate.channel_title,
+    subscriber_count: candidate.subscriber_count,
+    recent_video_count: candidate.recent_video_count,
+    average_views: Math.round(candidate.total_views / candidate.recent_video_count),
+    views_per_hour: Math.round(candidate.total_views_per_hour / candidate.recent_video_count),
+    last_video_published_at: candidate.last_video_published_at
+  }));
+}
+
+function selectBalancedCandidates(candidates, limit) {
+  const selected = [];
+  const add = (candidate) => {
+    if (candidate && !selected.some((item) => item.channel_id === candidate.channel_id) &&
+        selected.length < limit) selected.push(candidate);
+  };
+  const leaders = candidates.slice().sort((left, right) =>
+    right.average_views - left.average_views ||
+    right.subscriber_count - left.subscriber_count ||
+    right.recent_video_count - left.recent_video_count
+  );
+  const rising = candidates.slice().sort((left, right) =>
+    right.views_per_hour - left.views_per_hour ||
+    right.recent_video_count - left.recent_video_count ||
+    right.average_views - left.average_views
+  );
+  const balanceCount = Math.ceil(limit / 2);
+  leaders.slice(0, balanceCount).forEach(add);
+  rising.slice(0, limit - Math.floor(limit / 2)).forEach(add);
+  candidates
+    .slice()
+    .sort((left, right) =>
+      right.recent_video_count - left.recent_video_count ||
+      right.views_per_hour - left.views_per_hour ||
+      right.average_views - left.average_views
+    )
+    .forEach(add);
+  return selected;
+}
+
+export async function discoverCompetitors(channelId, {
+  force = false,
+  now = new Date(),
+  loadConfig = async (id) => CompetitorInsight.findOne({ channel_id: id, record_type: 'config' }).lean(),
+  loadProfile = async (id) => ChannelProfile.findOne({ channelId: id }).lean(),
+  getAuth = getChannelAuth,
+  createYoutube = (auth) => google.youtube({ version: 'v3', auth }),
+  saveConfig = async (id, update) => {
+    await CompetitorInsight.updateOne(
+      { channel_id: id, record_type: 'config' },
+      { $set: update },
+      { runValidators: true }
+    );
+    return CompetitorInsight.findOne({ channel_id: id, record_type: 'config' }).lean();
+  }
+} = {}) {
+  const config = await loadConfig(channelId);
+  if (!config) throw new Error('Competitor configuration is not set for this channel.');
+  const lastDiscoveryAt = config.last_discovery_at ? new Date(config.last_discovery_at) : null;
+  const lastAttemptAt = config.last_discovery_attempt_at ? new Date(config.last_discovery_attempt_at) : null;
+  const lastDiscoveryActivity = [lastDiscoveryAt, lastAttemptAt]
+    .filter((date) => date && Number.isFinite(date.getTime()))
+    .sort((left, right) => right.getTime() - left.getTime())[0];
+  if (!force && lastDiscoveryActivity &&
+      now.getTime() - lastDiscoveryActivity.getTime() < COMPETITOR_DISCOVERY_INTERVAL_MS) {
+    return { config, discovered: [], cached: true };
+  }
+  const manualIds = [...new Set(
+    Array.isArray(config.manual_competitor_channel_ids)
+      ? config.manual_competitor_channel_ids
+      : config.competitor_channel_ids || []
+  )].slice(0, MAX_COMPETITORS);
+  if (manualIds.length >= MAX_COMPETITORS) return { config, discovered: [], cached: true };
+  const profile = await loadProfile(channelId);
+  if (!profile) throw new Error('Connected channel profile was not found.');
+
+  const niche = String(config.niche || profile.niche || '').trim();
+  const dnaKeywords = profile.metadataBlueprint?.coreTags || [];
+  const keywords = Array.isArray(config.seed_keywords) && config.seed_keywords.length
+    ? config.seed_keywords
+    : dnaKeywords;
+  const query = [...new Set([niche, ...keywords].map((item) => String(item).trim()).filter(Boolean))]
+    .join(' ')
+    .slice(0, 100);
+  if (!query) throw new Error('Set a channel niche or Channel DNA core tags before discovering competitors.');
+
+  const auth = await getAuth(channelId);
+  const youtube = createYoutube(auth);
+  await saveConfig(channelId, { last_discovery_attempt_at: now });
+  const search = await youtube.search.list({
+    part: ['snippet'],
+    q: query,
+    order: 'viewCount',
+    publishedAfter: new Date(now.getTime() - 30 * 86400000).toISOString(),
+    type: 'video',
+    maxResults: 25,
+    relevanceLanguage: getRelevanceLanguage(profile.language)
+  });
+  const searchItems = search.data.items || [];
+  const videoIds = [...new Set(searchItems.map((item) => item.id?.videoId).filter(Boolean))];
+  if (!videoIds.length) {
+    const update = {
+      manual_competitor_channel_ids: manualIds,
+      competitor_channel_ids: manualIds,
+      competitor_sources: manualIds.map((id) => ({
+        channel_id: id, auto_discovered: false, last_discovery_at: null, source: 'manual'
+      })),
+      last_discovery_at: now
+    };
+    const savedConfig = await saveConfig(channelId, update);
+    return { config: savedConfig || { ...config, ...update }, discovered: [], cached: false };
+  }
+  const [videoResponse, channelResponse] = await Promise.all([
+    youtube.videos.list({
+      part: ['snippet', 'statistics'],
+      id: videoIds,
+      maxResults: 25
+    }),
+    youtube.channels.list({
+      part: ['snippet', 'statistics'],
+      id: [...new Set(searchItems.map((item) => item.snippet?.channelId).filter(Boolean))],
+      maxResults: 50
+    })
+  ]);
+  const candidates = rankDiscoveredCompetitors(
+    videoResponse.data.items || [],
+    channelResponse.data.items || [],
+    now
+  ).filter((candidate) => candidate.channel_id !== channelId && !manualIds.includes(candidate.channel_id));
+  const previousAuto = new Map(
+    (config.competitor_sources || [])
+      .filter((source) => source.source === 'auto' && source.channel_id)
+      .map((source) => [source.channel_id, source])
+  );
+  const activeCandidates = candidates.filter((candidate) => {
+    const previous = previousAuto.get(candidate.channel_id);
+    return !previous?.average_views ||
+      candidate.average_views >= previous.average_views * COMPETITOR_VIEW_DECLINE_RATIO;
+  });
+  const autoCandidates = selectBalancedCandidates(
+    activeCandidates,
+    Math.max(0, MAX_COMPETITORS - manualIds.length)
+  );
+  const competitorSources = [
+    ...manualIds.map((id) => ({
+      channel_id: id,
+      auto_discovered: false,
+      last_discovery_at: null,
+      source: 'manual'
+    })),
+    ...autoCandidates.map((candidate) => ({
+      ...candidate,
+      auto_discovered: true,
+      last_discovery_at: now,
+      source: 'auto'
+    }))
+  ];
+  const update = {
+    manual_competitor_channel_ids: manualIds,
+    competitor_channel_ids: competitorSources.map((source) => source.channel_id),
+    competitor_sources: competitorSources,
+    last_discovery_at: now
+  };
+  const savedConfig = await saveConfig(channelId, update);
+  return {
+    config: savedConfig || { ...config, ...update },
+    discovered: autoCandidates.map((candidate) => candidate.channel_id),
+    cached: false
+  };
 }
 
 function parseJsonResponse(text) {
@@ -388,26 +612,95 @@ export async function ensureCompetitorConfig(channelId) {
       { $set: { auto_apply_metadata: false } }
     );
   }
-  if (typeof config.auto_apply_seo !== 'boolean' || typeof config.auto_apply_metadata !== 'boolean') {
+  const configDefaults = {};
+  if (typeof config.last_successful_scan_date_ist !== 'string') {
+    configDefaults.last_successful_scan_date_ist = '';
+  }
+  if (!Object.hasOwn(config, 'last_scan_attempt_at')) configDefaults.last_scan_attempt_at = null;
+  if (typeof config.auto_discover_competitors !== 'boolean') configDefaults.auto_discover_competitors = true;
+  if (!Object.hasOwn(config, 'manual_competitor_channel_ids') ||
+      (!config.manual_competitor_channel_ids?.length &&
+        config.competitor_channel_ids?.length && !config.competitor_sources?.length)) {
+    configDefaults.manual_competitor_channel_ids = config.competitor_channel_ids || [];
+  }
+  if (!Array.isArray(config.competitor_sources) ||
+      (!config.competitor_sources.length && config.competitor_channel_ids?.length)) {
+    configDefaults.competitor_sources = (config.competitor_channel_ids || []).map((id) => ({
+      channel_id: id,
+      auto_discovered: false,
+      last_discovery_at: null,
+      source: 'manual'
+    }));
+  }
+  if (!Object.hasOwn(config, 'last_discovery_at')) configDefaults.last_discovery_at = null;
+  if (!Object.hasOwn(config, 'last_discovery_attempt_at')) configDefaults.last_discovery_attempt_at = null;
+  if (config.analysis_status === 'queued') configDefaults.analysis_status = 'idle';
+  if (Object.keys(configDefaults).length) {
+    await CompetitorInsight.updateOne(filter, { $set: configDefaults });
+  }
+  if (typeof config.auto_apply_seo !== 'boolean' || typeof config.auto_apply_metadata !== 'boolean' ||
+      Object.keys(configDefaults).length) {
     config = await CompetitorInsight.findOne(filter).lean();
   }
   return {
     ...config,
     auto_apply_seo: config.auto_apply_seo !== false,
-    auto_apply_metadata: config.auto_apply_metadata === true
+    auto_apply_metadata: config.auto_apply_metadata === true,
+    auto_discover_competitors: config.auto_discover_competitors !== false,
+    manual_competitor_channel_ids: config.manual_competitor_channel_ids || config.competitor_channel_ids || [],
+    competitor_sources: config.competitor_sources || [],
+    last_discovery_at: config.last_discovery_at || null,
+    last_discovery_attempt_at: config.last_discovery_attempt_at || null,
+    last_successful_scan_date_ist: config.last_successful_scan_date_ist || '',
+    last_scan_attempt_at: config.last_scan_attempt_at || null,
+    analysis_status: config.analysis_status === 'queued' ? 'idle' : config.analysis_status || 'idle'
   };
 }
 
 export async function updateCompetitorConfig(channelId, input) {
+  const filter = { channel_id: channelId, record_type: 'config' };
+  const existing = await CompetitorInsight.findOne(filter).lean() || {};
   const update = {};
-  if (input.niche !== undefined) update.niche = input.niche.trim();
-  if (input.seed_keywords !== undefined) update.seed_keywords = cleanStringList(input.seed_keywords, MAX_SEED_KEYWORDS);
-  if (input.competitor_channel_ids !== undefined) update.competitor_channel_ids = [...new Set(input.competitor_channel_ids)];
+  if (input.niche !== undefined) {
+    update.niche = input.niche.trim();
+    if (update.niche !== (existing.niche || '')) {
+      update.last_discovery_at = null;
+      update.last_discovery_attempt_at = null;
+    }
+  }
+  if (input.seed_keywords !== undefined) {
+    update.seed_keywords = cleanStringList(input.seed_keywords, MAX_SEED_KEYWORDS);
+    if (JSON.stringify(update.seed_keywords) !== JSON.stringify(existing.seed_keywords || [])) {
+      update.last_discovery_at = null;
+      update.last_discovery_attempt_at = null;
+    }
+  }
+  const manualIds = input.competitor_channel_ids !== undefined
+    ? [...new Set(input.competitor_channel_ids)]
+    : [...new Set(existing.manual_competitor_channel_ids || existing.competitor_channel_ids || [])];
+  const autoDiscoverEnabled = input.auto_discover_competitors !== undefined
+    ? input.auto_discover_competitors
+    : existing.auto_discover_competitors !== false;
+  const autoSources = autoDiscoverEnabled
+    ? (existing.competitor_sources || [])
+      .filter((source) => source.source === 'auto' && !manualIds.includes(source.channel_id))
+      .slice(0, Math.max(0, MAX_COMPETITORS - manualIds.length))
+    : [];
+  const manualSources = manualIds.map((id) => ({
+    channel_id: id,
+    auto_discovered: false,
+    last_discovery_at: null,
+    source: 'manual'
+  }));
+  update.manual_competitor_channel_ids = manualIds;
+  update.competitor_sources = [...manualSources, ...autoSources];
+  update.competitor_channel_ids = update.competitor_sources.map((source) => source.channel_id);
   if (input.cooldown_days !== undefined) update.cooldown_days = input.cooldown_days;
   if (input.auto_apply_seo !== undefined) update.auto_apply_seo = input.auto_apply_seo;
   if (input.auto_apply_metadata !== undefined) update.auto_apply_metadata = input.auto_apply_metadata;
+  if (input.auto_discover_competitors !== undefined) update.auto_discover_competitors = input.auto_discover_competitors;
   const config = await CompetitorInsight.findOneAndUpdate(
-    { channel_id: channelId, record_type: 'config' },
+    filter,
     {
       $set: update,
       $setOnInsert: { channel_id: channelId, record_type: 'config' }
@@ -417,7 +710,8 @@ export async function updateCompetitorConfig(channelId, input) {
   return {
     ...config,
     auto_apply_seo: config.auto_apply_seo !== false,
-    auto_apply_metadata: config.auto_apply_metadata === true
+    auto_apply_metadata: config.auto_apply_metadata === true,
+    auto_discover_competitors: config.auto_discover_competitors !== false
   };
 }
 
