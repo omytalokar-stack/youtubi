@@ -180,3 +180,89 @@ export type NotificationSummary = {
   channels: ChannelHealth[];
   recentErrors: HealthError[];
 };
+export type CompetitorConfig = {
+  channel_id: string;
+  niche: string;
+  seed_keywords: string[];
+  competitor_channel_ids: string[];
+  cooldown_days: number;
+  auto_apply_seo: boolean;
+  auto_apply_metadata: boolean;
+  last_metadata_change_at: string | null;
+  analysis_status: 'idle' | 'queued' | 'running' | 'completed' | 'failed';
+  seo_rules?: {
+    suggested_topics: string[];
+    script_hook_tweaks: string[];
+    title_patterns: string[];
+    tags: string[];
+    applied_at: string;
+  }[];
+};
+export type CompetitorCooldown = {
+  cooldown_days: number;
+  last_metadata_change_at: string | null;
+  eligible_at: string | null;
+  eligible_to_apply: boolean;
+  days_remaining: number;
+};
+export type CompetitorBreakdown = {
+  why_it_went_viral: string;
+  opening_hook_pattern: string;
+  title_formula: string;
+  thumbnail_style: string;
+  emotional_trigger: string;
+  cultural_or_collaboration_angle: string;
+  comment_sentiment: string;
+};
+export type CompetitorOutlier = {
+  video_id: string;
+  competitor_channel_id: string;
+  competitor_title: string;
+  title: string;
+  tags: string[];
+  thumbnail_url: string;
+  published_at_ist: string;
+  duration_seconds: number;
+  views: number;
+  likes: number;
+  comments: number;
+  baseline_average_views: number;
+  baseline_multiplier: number;
+  views_per_hour: number;
+  breakdown: CompetitorBreakdown | null;
+};
+export type CompetitorReport = {
+  fetched_at: string;
+  viral_outliers: CompetitorOutlier[];
+  winning_patterns: {
+    title_formulas: string[];
+    opening_hook_patterns: string[];
+    thumbnail_styles: string[];
+    best_publish_window_ist: string;
+  };
+  adaptations: {
+    suggested_topics: string[];
+    script_hook_tweaks: string[];
+    seo_rule_updates: {
+      title_patterns: string[];
+      cumulative_tags: string[];
+      optional_publish_time_adjustment: string;
+    };
+    proposed_channel_metadata_change: {
+      description_suggestion: string;
+      settings_suggestion: string;
+      metadata_change: { coreTags: string[] } | null;
+      eligible_to_apply: boolean;
+    };
+  };
+  cooldown: CompetitorCooldown;
+  analysis_note: string;
+  automation?: {
+    auto_apply_seo: boolean;
+    seo_status: string;
+    auto_apply_metadata: boolean;
+    metadata_status: string;
+    metadata_cooldown: CompetitorCooldown;
+    error?: string;
+  };
+};

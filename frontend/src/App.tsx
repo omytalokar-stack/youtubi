@@ -9,11 +9,12 @@ import { AgentBrain } from './components/tabs/AgentBrain';
 import { GeminiStudio } from './components/tabs/GeminiStudio';
 import { Settings } from './components/tabs/Settings';
 import { InstagramOMES } from './components/tabs/InstagramOMES';
+import { CompetitorRadar } from './components/tabs/CompetitorRadar';
 import { useApp } from './context/AppContext';
 import { api } from './lib/api';
 import type { NotificationSummary } from './types';
 
-const pages = { analytics: Analytics, dna: ChannelDNA, brain: AgentBrain, instagram: InstagramOMES, studio: GeminiStudio, settings: Settings };
+const pages = { analytics: Analytics, dna: ChannelDNA, brain: AgentBrain, competitors: CompetitorRadar, instagram: InstagramOMES, studio: GeminiStudio, settings: Settings };
 const HEALTH_READ_KEY = 'dimag-health-read-alerts';
 
 function getReadAlertIds(): string[] {
