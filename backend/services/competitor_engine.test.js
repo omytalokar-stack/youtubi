@@ -56,6 +56,7 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
     statistics: { subscriberCount: String(index ? index * 1000 : 5000000) }
   }));
   let searchCalls = 0;
+  const discoveryLogs = [];
   let savedConfig = {
     channel_id: targetId,
     niche: '',
@@ -94,6 +95,7 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
       return {};
     },
     createYoutube: () => youtube,
+    logDiscovery: (message) => discoveryLogs.push(message),
     saveConfig: async (_id, update) => {
       savedConfig = { ...savedConfig, ...update };
       return { ...savedConfig };
@@ -102,7 +104,7 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
 
   const result = await discoverCompetitors(targetId, options);
   assert.equal(searchCalls, 1);
-  assert.equal(searchParams.q, 'folklore ancient India');
+  assert.equal(searchParams.q, 'folklore | ancient India');
   assert.equal(searchParams.order, 'viewCount');
   assert.equal(searchParams.type, 'video');
   assert.equal(searchParams.maxResults, 25);
@@ -116,6 +118,9 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
   assert.equal(result.config.competitor_sources.find((source) => source.channel_id === manualId).source, 'manual');
   assert.equal(result.config.competitor_sources.find((source) => source.channel_id === candidateIds[1]).auto_discovered, true);
   assert.equal(result.config.last_discovery_at.getTime(), now.getTime());
+  assert.ok(discoveryLogs.some((message) =>
+    message.includes('q="folklore | ancient India"') && message.includes('filtered_candidate_count=11')
+  ));
 
   const cached = await discoverCompetitors(targetId, {
     ...options,
@@ -123,6 +128,93 @@ test('competitor discovery ranks recent leaders and fast risers, preserves manua
   });
   assert.equal(cached.cached, true);
   assert.equal(searchCalls, 1);
+});
+
+test('discovery retries the primary keyword, then broadens to 90 days without language restriction', async () => {
+  const targetId = `UC${'a'.repeat(22)}`;
+  const candidateIds = ['b', 'c', 'd', 'e', 'f', 'g'].map((letter) => `UC${letter.repeat(22)}`);
+  const publishedAt = (daysAgo) => new Date(now.getTime() - daysAgo * 86400000).toISOString();
+  const videoItems = candidateIds.map((id, index) => ({
+    id: `video-${index}`,
+    snippet: {
+      channelId: id,
+      channelTitle: `Rising ${index}`,
+      publishedAt: publishedAt(index < 2 ? 5 : 60)
+    },
+    statistics: { viewCount: String(10000 + index * 1000) }
+  }));
+  const searchVideo = (video) => ({ id: { videoId: video.id }, snippet: video.snippet });
+  const calls = [];
+  const discoveryLogs = [];
+  let savedConfig = {
+    channel_id: targetId,
+    niche: 'Chanakya Niti Marg',
+    seed_keywords: ['Chanakya Niti Marg, Hindi quotes, spiritual wisdom'],
+    manual_competitor_channel_ids: [],
+    competitor_channel_ids: [],
+    competitor_sources: [],
+    last_discovery_at: null
+  };
+  const youtube = {
+    search: {
+      list: async (params) => {
+        calls.push(params);
+        if (calls.length === 1) return { data: { items: [] } };
+        if (calls.length === 2) return { data: { items: videoItems.slice(0, 2).map(searchVideo) } };
+        return { data: { items: videoItems.map(searchVideo) } };
+      }
+    },
+    videos: { list: async () => ({ data: { items: videoItems } }) },
+    channels: {
+      list: async () => ({
+        data: {
+          items: candidateIds.map((id) => ({
+            id,
+            snippet: { title: `Rising ${candidateIds.indexOf(id)}` },
+            statistics: { subscriberCount: '1000' }
+          }))
+        }
+      })
+    }
+  };
+  const result = await discoverCompetitors(targetId, {
+    now,
+    loadConfig: async () => ({ ...savedConfig }),
+    loadProfile: async () => ({
+      channelId: targetId,
+      niche: 'General',
+      language: 'Hindi',
+      metadataBlueprint: { coreTags: [] }
+    }),
+    getAuth: async () => ({}),
+    createYoutube: () => youtube,
+    logDiscovery: (message) => discoveryLogs.push(message),
+    saveConfig: async (_id, update) => {
+      savedConfig = { ...savedConfig, ...update };
+      return { ...savedConfig };
+    }
+  });
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].q, 'Chanakya Niti Marg | Hindi quotes');
+  assert.equal(calls[0].maxResults, 25);
+  assert.equal(calls[1].q, 'Chanakya Niti Marg');
+  assert.equal(calls[1].relevanceLanguage, 'hi');
+  assert.equal(calls[1].publishedAfter, publishedAt(30));
+  assert.equal(calls[2].q, 'Chanakya Niti Marg');
+  assert.equal(calls[2].publishedAfter, publishedAt(90));
+  assert.equal(Object.hasOwn(calls[2], 'relevanceLanguage'), false);
+  assert.equal(result.discovered.length, 6);
+  assert.ok(result.discovered.includes(candidateIds[5]));
+  assert.ok(discoveryLogs.some((message) =>
+    message.includes('q="Chanakya Niti Marg | Hindi quotes"') &&
+    message.includes('raw_search_result_count=0')
+  ));
+  assert.ok(discoveryLogs.some((message) =>
+    message.includes('q="Chanakya Niti Marg"') &&
+    message.includes('raw_search_result_count=8') &&
+    message.includes('filtered_candidate_count=6')
+  ));
 });
 
 test('discovery ranking excludes stale videos and measures recent velocity', () => {
