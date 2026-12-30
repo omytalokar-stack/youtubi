@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "node --watch server.js",
+    "postinstall": "node scripts/ensure-media-binary-permissions.js",
     "start": "node server.js"
   },
   "dependencies": {

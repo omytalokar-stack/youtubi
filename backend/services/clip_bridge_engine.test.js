@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { ensureExecutable } from '../scripts/ensure-media-binary-permissions.js';
 import {
   buildFallbackCaptionPackage, buildYoutubeUrl, createClipBridgeEngine, createClipBridgeJob,
   resolveClipBridgeTools, selectPeakEnergySegment, stageClipThroughOmesRoute, summarizeClipHistory,
@@ -13,6 +14,16 @@ import {
 const channelId = 'UCchannel';
 const videoId = 'abcdefghijk';
 const jobId = '0123456789abcdef01234567';
+
+test('makes bundled media binaries executable on POSIX hosts', { skip: process.platform === 'win32' }, async (t) => {
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'clippulse-executable-test-'));
+  t.after(() => fs.rm(tempDirectory, { recursive: true, force: true }));
+  const binaryPath = path.join(tempDirectory, 'yt-dlp');
+  await fs.writeFile(binaryPath, 'binary');
+  await fs.chmod(binaryPath, 0o644);
+  await ensureExecutable(binaryPath);
+  assert.equal((await fs.stat(binaryPath)).mode & 0o111, 0o111);
+});
 
 test('uses bundled ClipPulse executables by default and preserves explicit host overrides', async () => {
   const tools = resolveClipBridgeTools({});
