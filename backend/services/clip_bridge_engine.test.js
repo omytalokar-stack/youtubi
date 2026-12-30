@@ -68,10 +68,21 @@ test('Mongo cooldown guard rejects repeated video IDs for the configured window'
   };
   const getCandidates = async () => [{ videoId, title: 'Song', views: 10 }];
   const first = await createClipBridgeJob({
-    channelId, videoId, durationSec: 20, Job: model, getCandidates, cooldownDays: 12
+    channelId,
+    videoId,
+    durationSec: 20,
+    Job: model,
+    getCandidates,
+    cooldownDays: 12,
+    targetInstagramAccountId: 'ig-account',
+    targetInstagramHandle: '@testhandle',
+    saveFacebookPackage: true
   });
   assert.equal(first.cooldown_guard, true);
   assert.equal(first.youtube_url, `https://www.youtube.com/watch?v=${videoId}`);
+  assert.equal(first.target_instagram_account_id, 'ig-account');
+  assert.equal(first.target_instagram_handle, '@testhandle');
+  assert.equal(first.save_facebook_reels_package, true);
   await assert.rejects(
     createClipBridgeJob({ channelId, videoId, durationSec: 20, Job: model, getCandidates, cooldownDays: 12 }),
     (error) => error.status === 409 && /12-day cooldown/.test(error.message)
@@ -141,6 +152,9 @@ async function createHarness(t, { failAt } = {}) {
     video_title: 'Song title',
     youtube_url: buildYoutubeUrl(videoId),
     duration_sec: 20,
+    target_instagram_account_id: 'ig-account',
+    target_instagram_handle: '@testhandle',
+    save_facebook_reels_package: true,
     video: { title: 'Song title', tags: ['HindiMusic'], privacyStatus: 'public' },
     status: 'queued'
   };
@@ -193,6 +207,9 @@ test('OMES adapter hands off the rendered MP4 through the existing staging contr
   assert.equal(record.source_deleted, true);
   assert.ok(record.cleaned_up_at instanceof Date);
   assert.equal(record.omes_reel_id, 'omes-reel-id');
+  assert.equal(record.target_instagram_account_id, 'ig-account');
+  assert.equal(record.target_instagram_handle, '@testhandle');
+  assert.equal(record.save_facebook_reels_package, true);
   assert.equal(staged.length, 1);
   assert.equal(staged[0].accountId, 'ig-account');
   assert.ok(staged[0].fileStream);
@@ -201,10 +218,12 @@ test('OMES adapter hands off the rendered MP4 through the existing staging contr
   assert.deepEqual(await fs.readdir(tempDirectory), []);
 });
 
-test('all source and intermediate artifacts are removed when rendering fails', async (t) => {
+test('all source and intermediate artifacts are removed and exact FFmpeg failure details are stored', async (t) => {
   const { engine, record, tempDirectory } = await createHarness(t, { failAt: 'render' });
   await assert.rejects(engine.processClipBridgeJob(jobId), /FFmpeg failed/);
   assert.equal(record.status, 'failed');
+  assert.equal(record.failed_stage, 'rendering');
+  assert.match(record.error_message, /FFmpeg.*FFmpeg failed/);
   assert.equal(record.source_deleted, true);
   assert.ok(record.cleaned_up_at instanceof Date);
   assert.deepEqual(await fs.readdir(tempDirectory), []);

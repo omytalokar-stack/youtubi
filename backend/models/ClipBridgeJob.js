@@ -20,6 +20,9 @@ const ClipBridgeJobSchema = new mongoose.Schema({
   hook_line: { type: String, default: '' },
   ig_caption: { type: String, default: '' },
   fb_caption: { type: String, default: '' },
+  save_facebook_reels_package: { type: Boolean, default: false },
+  target_instagram_account_id: { type: String, default: '' },
+  target_instagram_handle: { type: String, default: '' },
   status: {
     type: String,
     enum: ['queued', 'downloading', 'analyzing', 'rendering', 'staged_to_omes', 'failed'],
@@ -29,6 +32,8 @@ const ClipBridgeJobSchema = new mongoose.Schema({
   omes_reel_id: { type: String, default: '' },
   preview_url: { type: String, default: '' },
   error: { type: String, default: '' },
+  error_message: { type: String, default: '' },
+  failed_stage: { type: String, enum: ['', 'downloading', 'analyzing', 'rendering', 'staging'], default: '' },
   source_deleted: { type: Boolean, default: false },
   cleaned_up_at: { type: Date, default: null },
   cooldown_until: { type: Date, required: true },

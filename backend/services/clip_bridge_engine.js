@@ -29,6 +29,18 @@ function clamp(value, minimum, maximum) {
   return Math.min(Math.max(value, minimum), maximum);
 }
 
+function exactErrorMessage(error, stage) {
+  const stderr = String(error?.stderr || '').trim();
+  const detail = stderr || String(error?.message || error || 'Unknown failure').trim();
+  const labels = {
+    downloading: 'yt-dlp/download',
+    analyzing: 'Gemini/audio analysis',
+    rendering: 'FFmpeg',
+    staging: 'Instagram OMES handoff'
+  };
+  return `${labels[stage] || 'ClipPulse'}: ${detail}`;
+}
+
 export function validateHookSegment(result, videoDuration, requestedDuration = 20) {
   const start = Number(result?.start_sec);
   const end = Number(result?.end_sec);
@@ -341,23 +353,40 @@ export function createClipBridgeEngine(overrides = {}) {
     const textPath = path.join(jobDirectory, 'hook.txt');
     let processingError;
     let cleanupError;
+    let failedStage = 'staging';
     try {
-      const account = await dependencies.Account.findOne({ linkedChannelId: job.channel_id })
-        .select('instagramAccountId').lean();
+      const accountFilter = job.target_instagram_account_id
+        ? { instagramAccountId: job.target_instagram_account_id, linkedChannelId: job.channel_id }
+        : { linkedChannelId: job.channel_id };
+      const account = await dependencies.Account.findOne(accountFilter)
+        .select('instagramAccountId username displayName').lean();
       if (!account?.instagramAccountId) {
-        throw new Error('Connect and link an Instagram OMES account to this YouTube channel before staging clips.');
+        throw new Error('The selected Instagram OMES account is no longer linked to this YouTube channel.');
       }
       await purgeTemporaryFiles();
-      await dependencies.Job.findByIdAndUpdate(jobId, { $set: { status: 'downloading', error: '' } });
+      failedStage = 'downloading';
+      await dependencies.Job.findByIdAndUpdate(jobId, {
+        $set: { status: 'downloading', error: '', error_message: '', failed_stage: '' }
+      });
       await dependencies.fs.mkdir(jobDirectory, { recursive: true });
-      await dependencies.downloadVideo(job.video_id, sourcePath);
-      const videoDuration = await dependencies.getVideoDuration(sourcePath);
+      let videoDuration;
+      try {
+        await dependencies.downloadVideo(job.video_id, sourcePath);
+        videoDuration = await dependencies.getVideoDuration(sourcePath);
+      } catch (error) {
+        throw new Error(exactErrorMessage(error, 'downloading'));
+      }
       if (videoDuration < job.duration_sec) {
         throw new Error(`The selected video is shorter than ${job.duration_sec} seconds.`);
       }
 
+      failedStage = 'analyzing';
       await dependencies.Job.findByIdAndUpdate(jobId, { $set: { status: 'analyzing' } });
-      await dependencies.extractAnalysisAudio(sourcePath, audioPath, pcmPath);
+      try {
+        await dependencies.extractAnalysisAudio(sourcePath, audioPath, pcmPath);
+      } catch (error) {
+        throw new Error(exactErrorMessage(error, 'analyzing'));
+      }
       let videoContext = { transcript: '' };
       try {
         videoContext = await dependencies.getVideoContext(job.channel_id, job.video) || videoContext;
@@ -399,6 +428,7 @@ export function createClipBridgeEngine(overrides = {}) {
       };
       const captions = await dependencies.generateCaptions(captionContext);
 
+      failedStage = 'rendering';
       await dependencies.Job.findByIdAndUpdate(jobId, {
         $set: {
           status: 'rendering',
@@ -410,18 +440,28 @@ export function createClipBridgeEngine(overrides = {}) {
         }
       });
       await dependencies.fs.writeFile(textPath, hook.hook_line, 'utf8');
-      await dependencies.renderClip({
-        sourcePath, outputPath, textPath,
-        start: hook.start_sec,
-        duration: hook.end_sec - hook.start_sec
-      });
+      try {
+        await dependencies.renderClip({
+          sourcePath, outputPath, textPath,
+          start: hook.start_sec,
+          duration: hook.end_sec - hook.start_sec
+        });
+      } catch (error) {
+        throw new Error(exactErrorMessage(error, 'rendering'));
+      }
       const rendered = await dependencies.fs.stat(outputPath);
       if (!rendered.size) throw new Error('FFmpeg produced an empty clip.');
-      const reel = await dependencies.stageReel({
-        accountId: account.instagramAccountId,
-        fileStream: createReadStream(outputPath),
-        filename: `${job.video_id}-clippulse.mp4`
-      });
+      failedStage = 'staging';
+      let reel;
+      try {
+        reel = await dependencies.stageReel({
+          accountId: account.instagramAccountId,
+          fileStream: createReadStream(outputPath),
+          filename: `${job.video_id}-clippulse.mp4`
+        });
+      } catch (error) {
+        throw new Error(exactErrorMessage(error, 'staging'));
+      }
       await dependencies.Job.findByIdAndUpdate(jobId, {
         $set: {
           status: 'staged_to_omes',
@@ -431,8 +471,14 @@ export function createClipBridgeEngine(overrides = {}) {
       });
     } catch (error) {
       processingError = error;
+      const message = String(error.message || 'ClipPulse processing failed.').trim();
       await dependencies.Job.findByIdAndUpdate(jobId, {
-        $set: { status: 'failed', error: error.message || 'ClipPulse processing failed.' }
+        $set: {
+          status: 'failed',
+          error: message,
+          error_message: message,
+          failed_stage: failedStage
+        }
       });
     } finally {
       try {
@@ -488,7 +534,10 @@ export async function listClipBridgeVideos(channelId, { limit = 30, getCandidate
 
 export async function createClipBridgeJob({
   channelId, videoId, durationSec, Job = ClipBridgeJob, getCandidates = getChannelVideosHistory,
-  cooldownDays = DUPLICATE_COOLDOWN_DAYS
+  cooldownDays = DUPLICATE_COOLDOWN_DAYS,
+  targetInstagramAccountId = '',
+  targetInstagramHandle = '',
+  saveFacebookPackage = false
 }) {
   const videos = await getCandidates(channelId, 50);
   const candidate = videos.find((video) => video.videoId === videoId);
@@ -507,6 +556,9 @@ export async function createClipBridgeJob({
       video_title: candidate.title || '',
       youtube_url: youtubeUrl,
       duration_sec: durationSec,
+      target_instagram_account_id: targetInstagramAccountId,
+      target_instagram_handle: targetInstagramHandle,
+      save_facebook_reels_package: saveFacebookPackage,
       status: 'queued',
       cooldown_until: cooldownUntil,
       cooldown_guard: true,

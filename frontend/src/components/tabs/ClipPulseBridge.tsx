@@ -12,6 +12,12 @@ type VideoCandidate = {
   alreadyClipped: boolean;
 };
 type ClipStatus = 'queued' | 'downloading' | 'analyzing' | 'rendering' | 'staged_to_omes' | 'failed';
+type InstagramTarget = {
+  instagramAccountId: string;
+  handle: string;
+  displayName: string;
+  isActive: boolean;
+};
 type ClipRecord = {
   video_id: string;
   video_title: string;
@@ -22,7 +28,12 @@ type ClipRecord = {
   hook_line: string;
   ig_caption: string;
   fb_caption: string;
+  save_facebook_reels_package: boolean;
+  target_instagram_account_id: string;
+  target_instagram_handle: string;
   status: ClipStatus;
+  error_message: string;
+  failed_stage: 'downloading' | 'analyzing' | 'rendering' | 'staging' | '';
   source_deleted: boolean;
   cleaned_up_at: string | null;
   created_at: string;
@@ -60,6 +71,9 @@ export function ClipPulseBridge() {
   const [videos, setVideos] = useState<VideoCandidate[]>([]);
   const [history, setHistory] = useState<HistoryResponse>(emptyHistory);
   const [selectedVideo, setSelectedVideo] = useState('');
+  const [targets, setTargets] = useState<InstagramTarget[]>([]);
+  const [selectedTarget, setSelectedTarget] = useState('');
+  const [saveFacebookPackage, setSaveFacebookPackage] = useState(true);
   const [duration, setDuration] = useState<15 | 20 | 30>(20);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -79,11 +93,17 @@ export function ClipPulseBridge() {
     setError('');
     try {
       const query = `?channelId=${encodeURIComponent(requestedChannelId)}`;
-      const [videoResponse, historyResponse] = await Promise.all([
+      const [videoResponse, targetResponse, historyResponse] = await Promise.all([
         api<{ videos: VideoCandidate[] }>(`/clip-bridge/videos${query}`, undefined, { forceRefresh: true }),
+        api<{ targets: InstagramTarget[] }>(`/clip-bridge/targets${query}`, undefined, { forceRefresh: true }),
         api<HistoryResponse>(`/clip-bridge/history${query}`, undefined, { forceRefresh: true })
       ]);
       setVideos(videoResponse.videos);
+      setTargets(targetResponse.targets);
+      setSelectedTarget((current) => targetResponse.targets.some((target) => target.instagramAccountId === current)
+        ? current
+        : targetResponse.targets.find((target) => target.isActive)?.instagramAccountId ||
+          targetResponse.targets[0]?.instagramAccountId || '');
       setHistory(historyResponse);
       setSelectedVideo((current) => current && videoResponse.videos.some((video) => video.videoId === current)
         ? current
@@ -115,7 +135,9 @@ export function ClipPulseBridge() {
         body: JSON.stringify({
           channelId,
           ...(selectedVideo ? { video_id: selectedVideo } : {}),
-          duration_sec: duration
+          duration_sec: duration,
+          target_instagram_account_id: selectedTarget,
+          save_facebook_reels_package: saveFacebookPackage
         })
       });
       setNotice(`ClipPulse job ${result.job.status}. The generated clip will appear in history.`);
@@ -178,6 +200,16 @@ export function ClipPulseBridge() {
           </select>
           <small>{noVideos ? 'No recent videos were found for this channel.' : noEligibleVideos ? 'All recent videos are in the duplicate cooldown.' : 'High-performing videos are listed first; cooled-down videos cannot be selected.'}</small>
         </label>
+        <label className="field">
+          <span>Target Instagram Account</span>
+          <select value={selectedTarget} onChange={(event) => setSelectedTarget(event.target.value)} disabled={loading || targets.length === 0}>
+            {targets.length === 0 && <option value="">No linked OMES account found</option>}
+            {targets.map((target) => <option key={target.instagramAccountId} value={target.instagramAccountId}>
+              {target.handle}{target.isActive ? ' · active' : ''}
+            </option>)}
+          </select>
+          <small>{targets.length ? 'The selected OMES account will receive the staged Reel.' : 'Link an Instagram OMES account to this YouTube channel first.'}</small>
+        </label>
         <div className="field">
           <span>Clip length</span>
           <div className="clippulse-duration" role="group" aria-label="Clip length">
@@ -191,8 +223,12 @@ export function ClipPulseBridge() {
           </div>
         </div>
       </div>
+      <label className="clippulse-facebook-toggle">
+        <input type="checkbox" checked={saveFacebookPackage} onChange={(event) => setSaveFacebookPackage(event.target.checked)} />
+        <span><strong>Save Facebook Reels caption package</strong><small>Track a copy-ready Facebook caption with this job.</small></span>
+      </label>
       <button className="button button-primary clippulse-generate" type="button" onClick={() => void generateClip()}
-        disabled={!channelId || generating || activeJob || noVideos || noEligibleVideos}>
+        disabled={!channelId || generating || activeJob || noVideos || noEligibleVideos || !selectedTarget}>
         {generating || activeJob ? <LoaderCircle size={15} className="spin" /> : <Film size={15} />}
         Generate Hook Clip &amp; Stage to OMES
       </button>
@@ -216,7 +252,15 @@ export function ClipPulseBridge() {
                 </div>
                 <span className={`clippulse-status status-${clip.status}`}>{statusLabels[clip.status]}</span>
               </div>
+              <div className="clippulse-target-meta">
+                <span>OMES target: <strong>{clip.target_instagram_handle || 'Default linked account'}</strong></span>
+                {clip.save_facebook_reels_package && <span className="facebook-saved">Facebook Reels package saved</span>}
+              </div>
               {clip.preview_url && <video className="clippulse-preview" src={clip.preview_url} controls preload="metadata" playsInline />}
+              {clip.status === 'failed' && <div className="clippulse-failure" role="alert">
+                <strong>Failure reason{clip.failed_stage ? ` · ${clip.failed_stage}` : ''}</strong>
+                <span>{clip.error_message || 'The job failed without a recorded error reason.'}</span>
+              </div>}
               <div className="clippulse-hook">
                 <span className="section-kicker">HOOK · {clip.start_sec ?? '—'}s–{clip.end_sec ?? '—'}s</span>
                 <strong>{clip.hook_line || (clip.status === 'failed' ? 'Hook unavailable' : 'Hook analysis pending…')}</strong>
