@@ -6,7 +6,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { ensureExecutable } from '../scripts/ensure-media-binary-permissions.js';
 import {
-  buildFallbackCaptionPackage, buildYoutubeUrl, createClipBridgeEngine, createClipBridgeJob,
+  buildFallbackCaptionPackage, buildYoutubeUrl, buildYtDlpArguments, createClipBridgeEngine,
+  createClipBridgeJob,
   resolveClipBridgeTools, selectPeakEnergySegment, stageClipThroughOmesRoute, summarizeClipHistory,
   validateHookSegment
 } from './clip_bridge_engine.js';
@@ -40,6 +41,20 @@ test('uses bundled ClipPulse executables by default and preserves explicit host 
     ffmpeg: 'custom-ffmpeg',
     ffprobe: 'custom-ffprobe'
   });
+  assert.deepEqual(resolveClipBridgeTools({
+    YT_DLP_PATH: 'yt-dlp',
+    FFMPEG_PATH: 'ffmpeg',
+    FFPROBE_PATH: 'ffprobe'
+  }), tools);
+});
+
+test('configures yt-dlp to use Node for JavaScript extraction and the bundled FFmpeg path', () => {
+  const tools = resolveClipBridgeTools({});
+  const args = buildYtDlpArguments('https://youtube.com/watch?v=test', 'source.mp4', tools);
+  assert.ok(args.includes(`node:${process.execPath}`));
+  assert.deepEqual(args.slice(args.indexOf('--ffmpeg-location'), args.indexOf('--ffmpeg-location') + 2), [
+    '--ffmpeg-location', tools.ffmpeg
+  ]);
 });
 
 test('validates Gemini timestamps and centers the requested output duration', () => {

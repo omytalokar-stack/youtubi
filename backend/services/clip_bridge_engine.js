@@ -20,6 +20,7 @@ const BUNDLED_TOOLS = {
   ffmpeg: ffmpegStaticPath || 'ffmpeg',
   ffprobe: ffprobeInstaller.path || 'ffprobe'
 };
+const DEFAULT_TOOL_COMMANDS = { ytDlp: 'yt-dlp', ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' };
 const MIN_CLIP_SECONDS = 15;
 const MAX_CLIP_SECONDS = 30;
 const ACTIVE_STATUSES = ['queued', 'downloading', 'analyzing', 'rendering'];
@@ -29,10 +30,18 @@ const TEMP_DIRECTORY = path.resolve(
 const DUPLICATE_COOLDOWN_DAYS = Math.max(1, Number(process.env.CLIP_BRIDGE_DUPLICATE_COOLDOWN_DAYS) || 30);
 
 export function resolveClipBridgeTools(environment = process.env) {
+  const resolveTool = (value, key) => {
+    const override = String(value || '').trim();
+    const isDefaultCommand = !/[\\/]/.test(override) &&
+      override.replace(/\.exe$/i, '').toLowerCase() === DEFAULT_TOOL_COMMANDS[key];
+    return !override || (isDefaultCommand && path.isAbsolute(BUNDLED_TOOLS[key]))
+      ? BUNDLED_TOOLS[key]
+      : override;
+  };
   return {
-    ytDlp: environment.YT_DLP_PATH || BUNDLED_TOOLS.ytDlp,
-    ffmpeg: environment.FFMPEG_PATH || BUNDLED_TOOLS.ffmpeg,
-    ffprobe: environment.FFPROBE_PATH || BUNDLED_TOOLS.ffprobe
+    ytDlp: resolveTool(environment.YT_DLP_PATH, 'ytDlp'),
+    ffmpeg: resolveTool(environment.FFMPEG_PATH, 'ffmpeg'),
+    ffprobe: resolveTool(environment.FFPROBE_PATH, 'ffprobe')
   };
 }
 
@@ -144,14 +153,21 @@ export function summarizeClipHistory(records) {
 async function downloadVideo(videoId, sourcePath) {
   const url = buildYoutubeUrl(videoId);
   const tools = resolveClipBridgeTools();
-  await execFileAsync(tools.ytDlp, [
+  await execFileAsync(tools.ytDlp, buildYtDlpArguments(url, sourcePath, tools), {
+    timeout: 15 * 60 * 1000, maxBuffer: 8 * 1024 * 1024
+  });
+}
+
+export function buildYtDlpArguments(url, sourcePath, tools = resolveClipBridgeTools()) {
+  return [
     '--no-playlist',
+    '--js-runtimes', `node:${process.execPath}`,
     '--format', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
     '--merge-output-format', 'mp4',
     '--ffmpeg-location', tools.ffmpeg,
     '--output', sourcePath,
     url
-  ], { timeout: 15 * 60 * 1000, maxBuffer: 8 * 1024 * 1024 });
+  ];
 }
 
 async function getVideoDuration(sourcePath) {
