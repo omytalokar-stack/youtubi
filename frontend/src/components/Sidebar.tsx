@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { BrainCircuit, ChevronDown, Clapperboard, Instagram, LayoutDashboard, MessageSquareText, Moon, Plus, Radar, Settings2, Sparkles, Sun } from 'lucide-react';
 import type { Channel } from '../types';
 
-export type TabId = 'analytics' | 'dna' | 'brain' | 'competitors' | 'instagram' | 'studio' | 'settings';
+export type TabId = 'analytics' | 'dna' | 'brain' | 'competitors' | 'instagram' | 'clip-pulse' | 'studio' | 'settings';
 
 const tabs: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
@@ -10,6 +10,7 @@ const tabs: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'brain', label: 'Agent Brain', icon: BrainCircuit },
   { id: 'competitors', label: 'Competitor Radar', icon: Radar },
   { id: 'instagram', label: 'Instagram OMES', icon: Instagram },
+  { id: 'clip-pulse', label: 'ClipPulse Bridge', icon: Clapperboard },
   { id: 'studio', label: 'Gemini Studio', icon: MessageSquareText },
   { id: 'settings', label: 'Settings', icon: Settings2 }
 ];

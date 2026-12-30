@@ -10,6 +10,7 @@ import automationRoutes from './routes/automationRoutes.js';
 import instagramRoutes from './routes/instagramRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import competitorRoutes from './routes/competitorRoutes.js';
+import clipBridgeRoutes from './routes/clipBridgeRoutes.js';
 import { purgeStaleRenderLocks, runScheduledTrigger } from './services/queueWorkerService.js';
 import { createHealthRouter } from './routes/healthRoutes.js';
 import { processInstagramStagedReels, runInstagramScheduledTrigger } from './services/instagramService.js';
@@ -35,6 +36,7 @@ app.use('/api/automation', automationRoutes);
 app.use('/api/instagram', instagramRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/competitors', competitorRoutes);
+app.use('/api/clip-bridge', clipBridgeRoutes);
 app.use((req, res) => res.status(404).json({ error: 'Route not found.' }));
 app.use((error, req, res, next) => {
   console.error(error);

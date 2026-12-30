@@ -183,6 +183,53 @@ td:first-child { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
 .toast-error .toast-icon { background: var(--red); }
 .toast button { display: grid; margin-left: auto; padding: 3px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .spin { animation: spin 1s linear infinite; }
+.clippulse-page { --clip-accent: #d3a6ff; }
+.clippulse-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.clippulse-stat { display: flex; min-height: 84px; flex-direction: column; justify-content: space-between; padding: 13px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.clippulse-stat > span { color: var(--muted); font-size: 10px; }
+.clippulse-stat strong { display: flex; align-items: center; gap: 5px; font: 700 21px Manrope, sans-serif; }
+.clippulse-stat .clippulse-clean { color: var(--green); font: 600 11px 'DM Sans', sans-serif; }
+.clippulse-controls { padding: 18px; }
+.clippulse-control-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(170px, .6fr); align-items: end; gap: 16px; margin: 20px 0 16px; }
+.clippulse-control-grid select { min-height: 38px; padding: 0 10px; }
+.clippulse-control-grid small { min-height: 13px; }
+.clippulse-duration { display: flex; gap: 7px; }
+.clippulse-duration button { min-width: 55px; min-height: 36px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--muted); cursor: pointer; }
+.clippulse-duration button.selected { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); font-weight: 600; }
+.clippulse-generate { min-height: 39px; }
+.clippulse-running { margin-left: 11px; color: var(--muted); font-size: 10px; }
+.clippulse-error { padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); border-radius: 7px; background: color-mix(in srgb, var(--red) 7%, transparent); color: var(--red); font-size: 11px; }
+.clippulse-history { display: flex; flex-direction: column; gap: 13px; }
+.clippulse-empty { display: flex; min-height: 150px; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; }
+.clippulse-empty strong { color: var(--text); font-size: 11px; }
+.clippulse-empty span { color: var(--subtle); font-size: 10px; }
+.clippulse-list { display: flex; flex-direction: column; gap: 12px; }
+.clippulse-card { padding: 15px 16px; }
+.clippulse-card-top, .clippulse-video-title, .clippulse-card-footer, .clippulse-caption-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.clippulse-video-title { justify-content: flex-start; min-width: 0; color: var(--accent); }
+.clippulse-video-title > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.clippulse-video-title strong { overflow: hidden; color: var(--text); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.clippulse-video-title span, .clippulse-card-footer { color: var(--subtle); font-size: 9px; }
+.clippulse-status { flex: 0 0 auto; padding: 5px 8px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: 9px; }
+.clippulse-status.status-staged_to_omes { border-color: color-mix(in srgb, var(--green) 35%, transparent); color: var(--green); }
+.clippulse-status.status-failed { border-color: color-mix(in srgb, var(--red) 35%, transparent); color: var(--red); }
+.clippulse-preview { display: block; width: min(100%, 260px); max-height: 460px; margin: 14px auto; border-radius: 8px; background: #000; }
+.clippulse-hook { display: flex; flex-direction: column; gap: 6px; margin: 14px 0; padding: 11px 12px; border-left: 2px solid var(--accent); background: var(--accent-wash); }
+.clippulse-hook strong { color: var(--text); font: 600 14px Manrope, sans-serif; }
+.clippulse-captions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.clippulse-caption { min-width: 0; padding: 11px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--field); }
+.clippulse-caption-head strong { font-size: 10px; }
+.clippulse-caption-head button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--muted); font-size: 9px; cursor: pointer; }
+.clippulse-caption p { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.clippulse-card-footer { flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.clippulse-card-footer a, .clippulse-card-footer span { display: inline-flex; align-items: center; gap: 5px; }
+.clippulse-card-footer a { color: var(--accent); }
+.clippulse-card-footer .deleted { color: var(--green); }
+@media (max-width: 760px) {
+  .clippulse-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .clippulse-control-grid, .clippulse-captions { grid-template-columns: 1fr; }
+  .clippulse-running { display: block; margin: 8px 0 0; }
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .channel-lock, .brain-status, .timezone-badge, .locked-badge { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font: 9px 'DM Mono', monospace; letter-spacing: .55px; }
