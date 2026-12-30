@@ -6,12 +6,30 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
   buildFallbackCaptionPackage, buildYoutubeUrl, createClipBridgeEngine, createClipBridgeJob,
-  selectPeakEnergySegment, stageClipThroughOmesRoute, summarizeClipHistory, validateHookSegment
+  resolveClipBridgeTools, selectPeakEnergySegment, stageClipThroughOmesRoute, summarizeClipHistory,
+  validateHookSegment
 } from './clip_bridge_engine.js';
 
 const channelId = 'UCchannel';
 const videoId = 'abcdefghijk';
 const jobId = '0123456789abcdef01234567';
+
+test('uses bundled ClipPulse executables by default and preserves explicit host overrides', async () => {
+  const tools = resolveClipBridgeTools({});
+  for (const executable of Object.values(tools)) {
+    assert.ok(path.isAbsolute(executable));
+    await fs.access(executable);
+  }
+  assert.deepEqual(resolveClipBridgeTools({
+    YT_DLP_PATH: 'custom-yt-dlp',
+    FFMPEG_PATH: 'custom-ffmpeg',
+    FFPROBE_PATH: 'custom-ffprobe'
+  }), {
+    ytDlp: 'custom-yt-dlp',
+    ffmpeg: 'custom-ffmpeg',
+    ffprobe: 'custom-ffprobe'
+  });
+});
 
 test('validates Gemini timestamps and centers the requested output duration', () => {
   assert.deepEqual(

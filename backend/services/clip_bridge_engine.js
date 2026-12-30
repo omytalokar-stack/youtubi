@@ -3,6 +3,9 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { resolveBinary as resolveYtDlpBinary } from '@involvex/yt-dlp';
+import ffprobeInstaller from '@ffprobe-installer/ffprobe';
+import ffmpegStaticPath from 'ffmpeg-static';
 import ClipBridgeJob from '../models/ClipBridgeJob.js';
 import InstagramAccount from '../models/InstagramAccount.js';
 import ChannelProfile from '../models/ChannelProfile.js';
@@ -12,6 +15,11 @@ import {
 import { createGeminiClient, GEMINI_TEXT_MODELS, withGeminiModels } from './geminiApiKeys.js';
 
 const execFileAsync = promisify(execFile);
+const BUNDLED_TOOLS = {
+  ytDlp: resolveYtDlpBinary().path || 'yt-dlp',
+  ffmpeg: ffmpegStaticPath || 'ffmpeg',
+  ffprobe: ffprobeInstaller.path || 'ffprobe'
+};
 const MIN_CLIP_SECONDS = 15;
 const MAX_CLIP_SECONDS = 30;
 const ACTIVE_STATUSES = ['queued', 'downloading', 'analyzing', 'rendering'];
@@ -19,6 +27,14 @@ const TEMP_DIRECTORY = path.resolve(
   process.env.CLIP_BRIDGE_TEMP_DIRECTORY || path.join(process.cwd(), 'clip-pulse-temp')
 );
 const DUPLICATE_COOLDOWN_DAYS = Math.max(1, Number(process.env.CLIP_BRIDGE_DUPLICATE_COOLDOWN_DAYS) || 30);
+
+export function resolveClipBridgeTools(environment = process.env) {
+  return {
+    ytDlp: environment.YT_DLP_PATH || BUNDLED_TOOLS.ytDlp,
+    ffmpeg: environment.FFMPEG_PATH || BUNDLED_TOOLS.ffmpeg,
+    ffprobe: environment.FFPROBE_PATH || BUNDLED_TOOLS.ffprobe
+  };
+}
 
 function parseJson(text) {
   const cleaned = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -127,17 +143,19 @@ export function summarizeClipHistory(records) {
 
 async function downloadVideo(videoId, sourcePath) {
   const url = buildYoutubeUrl(videoId);
-  await execFileAsync(process.env.YT_DLP_PATH || 'yt-dlp', [
+  const tools = resolveClipBridgeTools();
+  await execFileAsync(tools.ytDlp, [
     '--no-playlist',
     '--format', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
     '--merge-output-format', 'mp4',
+    '--ffmpeg-location', tools.ffmpeg,
     '--output', sourcePath,
     url
   ], { timeout: 15 * 60 * 1000, maxBuffer: 8 * 1024 * 1024 });
 }
 
 async function getVideoDuration(sourcePath) {
-  const { stdout } = await execFileAsync(process.env.FFPROBE_PATH || 'ffprobe', [
+  const { stdout } = await execFileAsync(resolveClipBridgeTools().ffprobe, [
     '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', sourcePath
   ], { timeout: 30_000, maxBuffer: 1024 * 1024 });
   const duration = Number(stdout.trim());
@@ -146,7 +164,7 @@ async function getVideoDuration(sourcePath) {
 }
 
 async function extractAnalysisAudio(sourcePath, audioPath, pcmPath) {
-  const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
+  const ffmpeg = resolveClipBridgeTools().ffmpeg;
   await execFileAsync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', sourcePath,
     '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', audioPath
@@ -262,7 +280,7 @@ async function renderClip({ sourcePath, outputPath, textPath, start, duration })
     'fps=30',
     'format=yuv420p'
   ].join(',');
-  await execFileAsync(process.env.FFMPEG_PATH || 'ffmpeg', [
+  await execFileAsync(resolveClipBridgeTools().ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
     '-ss', String(start), '-i', sourcePath, '-t', String(duration),
     '-map', '0:v:0', '-map', '0:a:0?',
